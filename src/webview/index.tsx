@@ -940,7 +940,12 @@ function Composer({ state }: { state: ChatState }) {
         ? "● Starting…"
         : voice.phase === "stopping"
           ? "Transcribing…"
-          : "Mic";
+          : (
+            <svg class="mic-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" aria-hidden="true">
+              <rect x="5.5" y="1.5" width="5" height="8.5" rx="2.5" />
+              <path d="M3 7.5a5 5 0 0 0 10 0M8 12.5v2" />
+            </svg>
+          );
 
   const send = () => {
     const text = draft.trim();

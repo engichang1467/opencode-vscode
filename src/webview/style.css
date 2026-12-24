@@ -1207,3 +1207,7 @@ button.chip:hover {
   border-bottom: 1px dashed var(--vscode-panel-border, rgba(128, 128, 128, 0.4));
   margin-bottom: 8px;
 }
+
+.mic-icon {
+  display: block;
+}
