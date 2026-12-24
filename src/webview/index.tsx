@@ -131,15 +131,48 @@ function HistoryPanel({
 }) {
   const open = new Set(state.sessions.map((tab) => tab.id));
   const items = state.recentSessions;
+  const [query, setQuery] = useState("");
+  const timer = useRef<ReturnType<typeof setTimeout>>();
+  const search = (value: string) => {
+    setQuery(value);
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = setTimeout(() => post({ type: "searchSessions", query: value }), 200);
+  };
+  // Closing the panel drops the search so the next open shows recent chats again.
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+      post({ type: "searchSessions", query: "" });
+    },
+    [],
+  );
   return (
     <div class="history">
       <div class="history-head">
-        <span>Recent sessions</span>
+        <span>{query.trim() ? "Matching sessions" : "Recent sessions"}</span>
         <button class="btn link" onClick={() => post({ type: "refreshSessions" })}>
           Refresh
         </button>
       </div>
-      {items.length === 0 && <div class="history-empty">No sessions yet for this folder.</div>}
+      <input
+        class="history-search"
+        type="search"
+        placeholder="Search chats…"
+        aria-label="Search chats"
+        autoFocus
+        value={query}
+        onInput={(event) => search(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            if (query) search("");
+            else onClose();
+          }
+        }}
+      />
+      {items.length === 0 && (
+        <div class="history-empty">{query.trim() ? `No chats match “${query.trim()}”.` : "No sessions yet for this folder."}</div>
+      )}
       {items.map((item) => (
         <div class="history-row" key={item.id}>
           <button

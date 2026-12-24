@@ -155,6 +155,7 @@ export type WebviewToHostMessage =
   | { type: "closeTab"; sessionID: string }
   | { type: "deleteSession"; sessionID: string }
   | { type: "refreshSessions" }
+  | { type: "searchSessions"; query: string }
   | { type: "send"; text: string }
   | { type: "stop" }
   | { type: "switchModel"; providerID: string; id: string; variant?: string }

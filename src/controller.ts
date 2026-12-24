@@ -133,6 +133,8 @@ export class ChatController implements vscode.Disposable {
   );
   private readyWaiters: Array<() => void> = [];
   private contextEditor?: vscode.TextEditor;
+  private historySearch = "";
+  private recentRequest = 0;
   private readonly editorSubscriptions: vscode.Disposable[] = [];
 
   private streamAbort?: AbortController;
@@ -231,6 +233,10 @@ export class ChatController implements vscode.Disposable {
         if (typeof message.sessionID === "string") void this.deleteSession(message.sessionID);
         return;
       case "refreshSessions":
+        void this.refreshRecent();
+        return;
+      case "searchSessions":
+        this.historySearch = typeof message.query === "string" ? message.query.trim() : "";
         void this.refreshRecent();
         return;
       case "send":
@@ -890,9 +896,13 @@ export class ChatController implements vscode.Disposable {
     const client = this.client;
     const directory = this.directory;
     if (!client || !directory) return;
+    // Searching goes to the server so chats older than the 30 most recent are found too.
+    const search = this.historySearch || undefined;
+    const request = ++this.recentRequest;
     try {
-      const response = await client.session.list({ directory, limit: 30, order: "desc", archived: false });
-      if (this.client !== client) return;
+      const response = await client.session.list({ directory, limit: 30, order: "desc", archived: false, search });
+      // A slower reply for an earlier keystroke must not overwrite a newer search.
+      if (this.client !== client || request !== this.recentRequest) return;
       const tabBusy = new Map(this.state.sessions.map((tab) => [tab.id, tab.busy]));
       this.state.recentSessions = response.data.map((info) => {
         const summary = summaryFromInfo(info);
