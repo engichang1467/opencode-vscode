@@ -1009,8 +1009,15 @@ function Composer({ state }: { state: ChatState }) {
       />
       <div class="composer-footer">
         <div class="left">
-          <button class="btn secondary" title="Attach files" onClick={() => post({ type: "pickAttachments" })}>
-            Attach
+          <button
+            class="btn secondary"
+            title="Attach files"
+            aria-label="Attach files"
+            onClick={() => post({ type: "pickAttachments" })}
+          >
+            <svg class="mic-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+              <path d="M8 2.5v11M2.5 8h11" />
+            </svg>
           </button>
           <button
             class={`btn ${voiceActive ? "danger" : "secondary"}`}
