@@ -1,0 +1,55 @@
+# OpenCode Chat for VS Code
+
+Native VS Code chat client for the [OpenCode](https://opencode.ai) CLI, built on the official `@opencode/client` and `@opencode/client/service` packages.
+
+## Features
+
+- Sidebar chat view with streaming Markdown responses, reasoning blocks, and tool call cards.
+- Session tabs persisted per workspace, plus a recent-sessions history panel.
+- Model, variant, and agent pickers driven by the local OpenCode service.
+- Interactive permission requests (allow once, always allow, reject) and structured form prompts.
+- Attachments via file picker or editor context menu commands (explain, refactor, generate tests).
+- File change viewer using VS Code's native diff editor.
+
+## Requirements
+
+- VS Code 1.94 or newer.
+- OpenCode CLI installed. The extension runs `opencode serve --service` and discovers the endpoint with the official service helper. Set `opencodeChat.binaryPath` if the CLI is not on `PATH`.
+
+## How it connects
+
+The extension host owns the connection, authentication headers, and session state. It uses `Service.ensure()` from `@opencode/client/service` to start or reuse the local service, then talks to it exclusively through the versioned `@opencode/client` API. The webview only renders state snapshots and never sees the service password.
+
+Unknown events from newer CLI releases are ignored, so minor CLI upgrades keep working. A future major CLI release should be paired with a matching `@opencode/client` bump.
+
+## Settings
+
+- `opencodeChat.binaryPath`: absolute path to the `opencode` executable (optional).
+- `opencodeChat.notifyOnComplete`: show a notification when a chat finishes while the view is hidden (default `true`).
+
+## Commands
+
+- `OpenCode: New Chat`
+- `OpenCode: Focus Chat`
+- `OpenCode: Add Selection to Chat`
+- `OpenCode: Add File to Chat`
+- `OpenCode: Explain Selection`
+- `OpenCode: Refactor Selection`
+- `OpenCode: Generate Tests`
+- `OpenCode: Insert Command or Skill`
+- `OpenCode: Stop Generation`
+- `OpenCode: Open File Changes`
+- `OpenCode: Reconnect`
+- `OpenCode: Show Logs`
+
+## Development
+
+```sh
+npm install
+npm run typecheck
+npm test
+npm run build
+npm run package
+```
+
+This produces a local `.vsix` that can be installed with `code --install-extension opencode-vscode-0.1.0.vsix`.

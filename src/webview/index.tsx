@@ -1,0 +1,1030 @@
+import { render } from "preact";
+import { memo } from "preact/compat";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import DOMPurify from "dompurify";
+import { marked } from "marked";
+import type {
+  AgentChoice,
+  ChatState,
+  FormCard,
+  FormFieldCard,
+  FormValue,
+  FormWhenCard,
+  HostToWebviewMessage,
+  ModelChoice,
+  PermissionCard,
+  SessionModel,
+  UiMessage,
+  UiToolPart,
+  WebviewToHostMessage,
+} from "../protocol";
+import "./style.css";
+
+type VsCodeApi = { postMessage(message: WebviewToHostMessage): void };
+declare function acquireVsCodeApi(): VsCodeApi;
+
+const vscode = acquireVsCodeApi();
+
+function post(message: WebviewToHostMessage): void {
+  vscode.postMessage(message);
+}
+
+// ---- Pure helpers -----------------------------------------------------------------
+
+function renderMarkdown(text: string): string {
+  const rendered = marked.parse(text, { async: false, gfm: true, breaks: true });
+  return DOMPurify.sanitize(typeof rendered === "string" ? rendered : "");
+}
+
+type ParsedHref = { external: string } | { file: string; line?: number } | undefined;
+
+function parseHref(href: string): ParsedHref {
+  const trimmed = href.trim();
+  if (!trimmed || trimmed.startsWith("#")) return undefined;
+  if (/^(https?:|mailto:)/i.test(trimmed)) return { external: trimmed };
+
+  let pathPart = trimmed;
+  let line: number | undefined;
+  const hash = /#L(\d+)(?:-L?\d+)?$/i.exec(pathPart);
+  if (hash) {
+    line = Number(hash[1]);
+    pathPart = pathPart.slice(0, hash.index);
+  } else if (!/^[a-z]:[\\/]/i.test(pathPart)) {
+    const colon = /:(\d+)(?::\d+)?$/.exec(pathPart);
+    if (colon) {
+      line = Number(colon[1]);
+      pathPart = pathPart.slice(0, colon.index);
+    }
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(pathPart) && !/^[a-z]:[\\/]/i.test(pathPart)) return undefined;
+  try {
+    pathPart = decodeURIComponent(pathPart);
+  } catch {
+    // Keep the raw path when percent-decoding fails.
+  }
+  if (!pathPart) return undefined;
+  return line ? { file: pathPart, line } : { file: pathPart };
+}
+
+function relativeTime(timestamp?: number): string {
+  if (!timestamp) return "";
+  const diff = Date.now() - timestamp;
+  if (diff < 0) return "just now";
+  const minutes = Math.floor(diff / 60000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return new Date(timestamp).toLocaleDateString();
+}
+
+const FILE_INPUT_KEYS = ["filePath", "file_path", "path", "file", "filename", "target", "directory"];
+
+function extractToolFiles(input?: Record<string, unknown>): string[] {
+  if (!input) return [];
+  const files: string[] = [];
+  for (const key of FILE_INPUT_KEYS) {
+    const value = input[key];
+    if (typeof value === "string" && value.trim()) files.push(value.trim());
+  }
+  return [...new Set(files)];
+}
+
+function toolStatusLabel(status: UiToolPart["status"]): string {
+  switch (status) {
+    case "streaming":
+      return "preparing";
+    case "running":
+      return "running";
+    case "completed":
+      return "done";
+    case "error":
+      return "failed";
+  }
+}
+
+function prettyJson(value: Record<string, unknown> | undefined): string {
+  if (!value) return "";
+  try {
+    return JSON.stringify(value, null, 2);
+  } catch {
+    return "";
+  }
+}
+
+// ---- Header / tabs -----------------------------------------------------------------
+
+function ConnectionDot({ status }: { status: ChatState["connection"]["status"] }) {
+  return <span class={`conn-dot ${status}`} aria-hidden="true" />;
+}
+
+function HistoryPanel({
+  state,
+  onClose,
+}: {
+  state: ChatState;
+  onClose: () => void;
+}) {
+  const open = new Set(state.sessions.map((tab) => tab.id));
+  const items = state.recentSessions;
+  return (
+    <div class="history">
+      <div class="history-head">
+        <span>Recent sessions</span>
+        <button class="btn link" onClick={() => post({ type: "refreshSessions" })}>
+          Refresh
+        </button>
+      </div>
+      {items.length === 0 && <div class="history-empty">No sessions yet for this folder.</div>}
+      {items.map((item) => (
+        <div class="history-row" key={item.id}>
+          <button
+            class="history-open"
+            title={item.title || "Untitled chat"}
+            onClick={() => {
+              onClose();
+              post({ type: "selectSession", sessionID: item.id });
+            }}
+          >
+            <span class="history-title">
+              {item.title || "Untitled chat"}
+              {item.busy ? " · working" : ""}
+              {open.has(item.id) ? " · open" : ""}
+            </span>
+            <span class="history-meta">{relativeTime(item.updated) || "no activity yet"}</span>
+          </button>
+          <button
+            class="btn link danger"
+            title="Delete chat permanently"
+            onClick={() => post({ type: "deleteSession", sessionID: item.id })}
+          >
+            Delete
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ---- Messages ----------------------------------------------------------------------
+
+const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const html = useMemo(() => renderMarkdown(text), [text]);
+  return <div class="markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+});
+
+function ToolCard({ part }: { part: UiToolPart }) {
+  const files = extractToolFiles(part.input);
+  const inputJson = prettyJson(part.input);
+  const streamingInput = part.inputText ?? "";
+  return (
+    <details class={`tool ${part.status}`} open={part.status === "error"}>
+      <summary>
+        <span class="tool-chevron" aria-hidden="true">
+          ▶
+        </span>
+        <span class={`tool-status ${part.status}`} aria-hidden="true" />
+        <span class="tool-name">{part.name || "tool"}</span>
+        <span class="tool-state-label">{toolStatusLabel(part.status)}</span>
+      </summary>
+      <div class="tool-body">
+        {files.length > 0 && (
+          <div class="file-chips">
+            {files.map((file) => (
+              <button
+                key={file}
+                class="chip"
+                title={file}
+                onClick={() => post({ type: "openFile", path: file })}
+              >
+                {file}
+              </button>
+            ))}
+          </div>
+        )}
+        {inputJson && (
+          <>
+            <div class="tool-section-label">Input</div>
+            <pre class="tool-pre">{inputJson}</pre>
+          </>
+        )}
+        {!inputJson && streamingInput && (
+          <>
+            <div class="tool-section-label">Input</div>
+            <pre class="tool-pre">{streamingInput}</pre>
+          </>
+        )}
+        {part.content && (
+          <>
+            <div class="tool-section-label">Output</div>
+            <pre class="tool-pre">{part.content}</pre>
+          </>
+        )}
+        {part.error && (
+          <>
+            <div class="tool-section-label">Error</div>
+            <div class="tool-error">{part.error}</div>
+          </>
+        )}
+      </div>
+    </details>
+  );
+}
+
+const MessageView = memo(function MessageView({ message }: { message: UiMessage }) {
+  if (message.role === "user") {
+    return (
+      <div class="message user">
+        <div class="user-text">{message.text}</div>
+        {message.files && message.files.length > 0 && (
+          <div class="file-chips">
+            {message.files.map((file, index) => (
+              <span class="chip" key={`${file}-${index}`} title={file}>
+                {file}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  if (message.role === "system") {
+    return (
+      <div class="system-note">
+        {message.title ? <strong>{message.title}: </strong> : null}
+        {message.text}
+      </div>
+    );
+  }
+
+  const parts = message.parts ?? [];
+  const hasVisibleParts = parts.some((part) =>
+    part.kind === "tool" ? true : part.text.trim().length > 0,
+  );
+
+  return (
+    <div class="message assistant">
+      <div class="assistant-label">OpenCode</div>
+      {parts.map((part, index) => {
+        if (part.kind === "text") {
+          if (!part.text) return null;
+          return <Markdown key={`text-${index}`} text={part.text} />;
+        }
+        if (part.kind === "reasoning") {
+          if (!part.text) return null;
+          return (
+            <details class="reasoning" key={`reasoning-${index}`}>
+              <summary>Reasoning</summary>
+              <div class="reasoning-body">{part.text}</div>
+            </details>
+          );
+        }
+        return <ToolCard key={`tool-${part.id || index}`} part={part} />;
+      })}
+      {message.error && <div class="message-error">{message.error}</div>}
+      {message.pending && !hasVisibleParts && (
+        <div class="typing" aria-label="OpenCode is thinking">
+          <span />
+          <span />
+          <span />
+        </div>
+      )}
+    </div>
+  );
+});
+
+// ---- Permission cards --------------------------------------------------------------
+
+function PermissionCardView({ card }: { card: PermissionCard }) {
+  return (
+    <div class="card">
+      <div class="card-title">
+        <span class="tag">Permission</span>
+        <span>{card.action}</span>
+      </div>
+      {card.resources.length > 0 && (
+        <div class="file-chips">
+          {card.resources.map((resource, index) => (
+            <span class="chip" key={`${resource}-${index}`} title={resource}>
+              {resource}
+            </span>
+          ))}
+        </div>
+      )}
+      {card.message && <p class="card-desc">{card.message}</p>}
+      <div class="card-actions">
+        <button
+          class="btn danger"
+          onClick={() =>
+            post({ type: "permissionReply", sessionID: card.sessionID, requestID: card.requestID, decision: "reject" })
+          }
+        >
+          Reject
+        </button>
+        <button
+          class="btn secondary"
+          onClick={() =>
+            post({ type: "permissionReply", sessionID: card.sessionID, requestID: card.requestID, decision: "always" })
+          }
+        >
+          Always allow
+        </button>
+        <button
+          class="btn primary"
+          onClick={() =>
+            post({ type: "permissionReply", sessionID: card.sessionID, requestID: card.requestID, decision: "once" })
+          }
+        >
+          Allow once
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---- Forms -------------------------------------------------------------------------
+
+function initialAnswers(fields: FormFieldCard[]): Record<string, FormValue> {
+  const answers: Record<string, FormValue> = {};
+  for (const field of fields) {
+    if (field.default !== undefined) {
+      answers[field.key] = Array.isArray(field.default) ? [...field.default] : field.default;
+    } else if (field.type === "boolean") {
+      answers[field.key] = false;
+    } else if (field.type === "multiselect") {
+      answers[field.key] = [];
+    } else {
+      answers[field.key] = "";
+    }
+  }
+  return answers;
+}
+
+function whenMatches(condition: FormWhenCard, answers: Record<string, FormValue>): boolean {
+  const equal = String(answers[condition.key] ?? "") === String(condition.value);
+  return condition.op === "eq" ? equal : !equal;
+}
+
+function fieldVisible(field: FormFieldCard, answers: Record<string, FormValue>): boolean {
+  if (!field.when || field.when.length === 0) return true;
+  return field.when.every((condition) => whenMatches(condition, answers));
+}
+
+function fieldLabel(field: FormFieldCard): string {
+  return field.title || field.key;
+}
+
+function FormCardView({ card }: { card: FormCard }) {
+  const [answers, setAnswers] = useState<Record<string, FormValue>>(() => initialAnswers(card.fields));
+  const [error, setError] = useState<string | undefined>(undefined);
+
+  const setAnswer = (key: string, value: FormValue) => {
+    setAnswers((previous) => ({ ...previous, [key]: value }));
+  };
+
+  const visibleFields = card.fields.filter((field) => fieldVisible(field, answers));
+
+  const submit = () => {
+    const payload: Record<string, FormValue> = {};
+    for (const field of visibleFields) {
+      const raw = answers[field.key];
+      const label = fieldLabel(field);
+
+      if (field.type === "boolean") {
+        payload[field.key] = raw === true;
+        continue;
+      }
+
+      if (field.type === "multiselect") {
+        const selected = Array.isArray(raw) ? raw.filter((item): item is string => typeof item === "string") : [];
+        if (selected.length === 0) {
+          if (field.required) {
+            setError(`"${label}" is required.`);
+            return;
+          }
+          continue;
+        }
+        payload[field.key] = selected;
+        continue;
+      }
+
+      if (field.type === "number" || field.type === "integer") {
+        const textValue = typeof raw === "number" ? String(raw) : String(raw ?? "").trim();
+        if (!textValue) {
+          if (field.required) {
+            setError(`"${label}" is required.`);
+            return;
+          }
+          continue;
+        }
+        const value = Number(textValue);
+        if (!Number.isFinite(value)) {
+          setError(`"${label}" must be a number.`);
+          return;
+        }
+        if (field.type === "integer" && !Number.isInteger(value)) {
+          setError(`"${label}" must be a whole number.`);
+          return;
+        }
+        if (field.minimum !== undefined && value < field.minimum) {
+          setError(`"${label}" must be at least ${field.minimum}.`);
+          return;
+        }
+        if (field.maximum !== undefined && value > field.maximum) {
+          setError(`"${label}" must be at most ${field.maximum}.`);
+          return;
+        }
+        payload[field.key] = value;
+        continue;
+      }
+
+      const textValue = typeof raw === "string" ? raw : raw === undefined ? "" : String(raw);
+      if (!textValue.trim()) {
+        if (field.required) {
+          setError(`"${label}" is required.`);
+          return;
+        }
+        continue;
+      }
+      payload[field.key] = textValue;
+    }
+    setError(undefined);
+    post({ type: "formReply", sessionID: card.sessionID, formID: card.formID, answer: payload });
+  };
+
+  return (
+    <div class="card">
+      <div class="card-title">
+        <span class="tag">Input needed</span>
+        <span>{card.title}</span>
+      </div>
+      {visibleFields.map((field) => {
+        const raw = answers[field.key];
+        const label = (
+          <span class="form-label">
+            {fieldLabel(field)}
+            {field.required ? <span class="req">*</span> : null}
+          </span>
+        );
+        const description = field.description ? <span class="form-help">{field.description}</span> : null;
+
+        if (field.type === "boolean") {
+          return (
+            <div class="form-field" key={field.key}>
+              <label class="form-check">
+                <input
+                  type="checkbox"
+                  checked={raw === true}
+                  onChange={(event) => setAnswer(field.key, event.currentTarget.checked)}
+                />
+                <span>
+                  {label}
+                  {description}
+                </span>
+              </label>
+            </div>
+          );
+        }
+
+        if (field.type === "multiselect") {
+          const selected = Array.isArray(raw) ? raw : [];
+          const options = field.options ?? [];
+          return (
+            <div class="form-field" key={field.key}>
+              {label}
+              {description}
+              {options.map((option) => {
+                const checked = selected.includes(option.value);
+                return (
+                  <label class="form-check" key={option.value}>
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(event) => {
+                        const next = event.currentTarget.checked
+                          ? [...selected.filter((value) => value !== option.value), option.value]
+                          : selected.filter((value) => value !== option.value);
+                        setAnswer(field.key, next);
+                      }}
+                    />
+                    <span>
+                      {option.label}
+                      {option.description ? <span class="form-help">{option.description}</span> : null}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          );
+        }
+
+        if (field.type === "number" || field.type === "integer") {
+          return (
+            <div class="form-field" key={field.key}>
+              <label>
+                {label}
+                <input
+                  type="number"
+                  step={field.type === "integer" ? 1 : "any"}
+                  min={field.minimum}
+                  max={field.maximum}
+                  placeholder={field.placeholder}
+                  value={typeof raw === "number" || typeof raw === "string" ? raw : ""}
+                  onInput={(event) => setAnswer(field.key, event.currentTarget.value)}
+                />
+              </label>
+              {description}
+            </div>
+          );
+        }
+
+        if (field.type === "string" && field.options && field.options.length > 0) {
+          const value = typeof raw === "string" ? raw : "";
+          return (
+            <div class="form-field" key={field.key}>
+              <label>
+                {label}
+                <select value={value} onChange={(event) => setAnswer(field.key, event.currentTarget.value)}>
+                  <option value="">Choose…</option>
+                  {field.options.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {description}
+            </div>
+          );
+        }
+
+        return (
+          <div class="form-field" key={field.key}>
+            <label>
+              {label}
+              <input
+                type="text"
+                placeholder={field.placeholder}
+                value={typeof raw === "string" ? raw : raw === undefined ? "" : String(raw)}
+                onInput={(event) => setAnswer(field.key, event.currentTarget.value)}
+              />
+            </label>
+            {description}
+          </div>
+        );
+      })}
+      {error && <div class="form-error">{error}</div>}
+      <div class="card-actions">
+        <button
+          class="btn secondary"
+          onClick={() => post({ type: "formCancel", sessionID: card.sessionID, formID: card.formID })}
+        >
+          Cancel
+        </button>
+        <button class="btn primary" onClick={submit}>
+          Submit
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ---- Composer ----------------------------------------------------------------------
+
+const ModelPicker = memo(function ModelPicker({
+  models,
+  selected,
+}: {
+  models: ModelChoice[];
+  selected?: SessionModel;
+}) {
+  const groups = useMemo(() => {
+    const byProvider = new Map<string, ModelChoice[]>();
+    for (const model of models) {
+      const list = byProvider.get(model.providerID);
+      if (list) list.push(model);
+      else byProvider.set(model.providerID, [model]);
+    }
+    return [...byProvider.entries()];
+  }, [models]);
+
+  const currentModel = selected ? models.find((m) => m.providerID === selected.providerID && m.id === selected.id) : undefined;
+  const selectedValue = selected ? JSON.stringify([selected.providerID, selected.id]) : "";
+  const variants = currentModel?.variants ?? [];
+
+  const onModelChange = (value: string) => {
+    try {
+      const parsed = JSON.parse(value) as unknown;
+      if (Array.isArray(parsed) && typeof parsed[0] === "string" && typeof parsed[1] === "string") {
+        post({ type: "switchModel", providerID: parsed[0], id: parsed[1] });
+      }
+    } catch {
+      // Ignore malformed select values.
+    }
+  };
+
+  const onVariantChange = (variant: string) => {
+    if (!selected) return;
+    post({
+      type: "switchModel",
+      providerID: selected.providerID,
+      id: selected.id,
+      ...(variant ? { variant } : {}),
+    });
+  };
+
+  return (
+    <>
+      <select
+        class="model-select"
+        title="Model"
+        value={selectedValue}
+        onChange={(event) => onModelChange(event.currentTarget.value)}
+      >
+        {!selected && <option value="">Default model</option>}
+        {selected && !currentModel && (
+          <option value={selectedValue}>{selected.id}</option>
+        )}
+        {groups.map(([providerID, providerModels]) => (
+          <optgroup key={providerID} label={providerModels[0]?.providerName || providerID}>
+            {providerModels.map((model) => (
+              <option key={`${model.providerID}/${model.id}`} value={JSON.stringify([model.providerID, model.id])}>
+                {model.name}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+      </select>
+      {selected && variants.length > 0 && (
+        <select
+          class="variant"
+          title="Model variant"
+          value={selected.variant ?? ""}
+          onChange={(event) => onVariantChange(event.currentTarget.value)}
+        >
+          <option value="">default</option>
+          {variants.map((variant) => (
+            <option key={variant} value={variant}>
+              {variant}
+            </option>
+          ))}
+        </select>
+      )}
+    </>
+  );
+});
+
+const AgentPicker = memo(function AgentPicker({
+  agents,
+  selected,
+}: {
+  agents: AgentChoice[];
+  selected?: string;
+}) {
+  const known = selected ? agents.some((agent) => agent.id === selected) : false;
+  return (
+    <select
+      class="agent-select"
+      title="Agent"
+      value={selected ?? ""}
+      onChange={(event) => {
+        const value = event.currentTarget.value;
+        if (value) post({ type: "switchAgent", agent: value });
+      }}
+    >
+      {!selected && <option value="">Default agent</option>}
+      {selected && !known && <option value={selected}>{selected}</option>}
+      {agents.map((agent) => (
+        <option key={agent.id} value={agent.id} title={agent.description}>
+          {agent.name || agent.id}
+        </option>
+      ))}
+    </select>
+  );
+});
+
+function Composer({ state }: { state: ChatState }) {
+  const [draft, setDraft] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    textareaRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    const onInsert = (event: Event) => {
+      const text = (event as CustomEvent<string>).detail ?? "";
+      if (!text) return;
+      const textarea = textareaRef.current;
+      const start = textarea?.selectionStart ?? null;
+      const end = textarea?.selectionEnd ?? null;
+      setDraft((previous) => {
+        if (start === null || end === null) return previous + text;
+        return previous.slice(0, start) + text + previous.slice(end);
+      });
+      requestAnimationFrame(() => {
+        const node = textareaRef.current;
+        if (!node) return;
+        node.focus();
+        const position = start === null || end === null ? node.value.length : start + text.length;
+        node.setSelectionRange(position, position);
+      });
+    };
+    window.addEventListener("opencode-insert", onInsert);
+    return () => window.removeEventListener("opencode-insert", onInsert);
+  }, []);
+
+  const send = () => {
+    const text = draft.trim();
+    if (!text) return;
+    post({ type: "send", text });
+    setDraft("");
+  };
+
+  return (
+    <div class="composer">
+      <div class="controls-row">
+        <ModelPicker models={state.models} selected={state.selectedModel} />
+      </div>
+      {state.attachments.length > 0 && (
+        <div class="attachments">
+          {state.attachments.map((attachment) => (
+            <span class="chip" key={attachment.path} title={attachment.path}>
+              {attachment.name}
+              <button
+                class="chip-remove"
+                title="Remove attachment"
+                aria-label={`Remove ${attachment.name}`}
+                onClick={() => post({ type: "removeAttachment", path: attachment.path })}
+              >
+                ×
+              </button>
+            </span>
+          ))}
+        </div>
+      )}
+      <textarea
+        ref={textareaRef}
+        value={draft}
+        placeholder={
+          state.connection.status === "connected"
+            ? "Ask OpenCode to build, explain, or fix something…"
+            : "Waiting for OpenCode to connect…"
+        }
+        aria-label="Message OpenCode"
+        onChange={(event) => setDraft(event.currentTarget.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+            event.preventDefault();
+            send();
+          }
+        }}
+      />
+      <div class="composer-footer">
+        <div class="left">
+          <button class="btn secondary" title="Attach files" onClick={() => post({ type: "pickAttachments" })}>
+            Attach
+          </button>
+          <span class="hint">Enter to send · Shift+Enter for newline</span>
+        </div>
+        <div class="right">
+          {state.busy && (
+            <button class="btn stop-btn" title="Stop generation" onClick={() => post({ type: "stop" })}>
+              Stop
+            </button>
+          )}
+          <button class="btn primary" disabled={!draft.trim()} onClick={send}>
+            Send
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---- App ---------------------------------------------------------------------------
+
+function EmptyState({ state }: { state: ChatState }) {
+  return (
+    <div class="empty-state">
+      <h2>Chat with OpenCode</h2>
+      <p>
+        Chats are stored by your local OpenCode service, so you can close tabs and pick them up again from History.
+      </p>
+      <ul>
+        <li>Type a request below and press <kbd>Enter</kbd> to send.</li>
+        <li>Attach files with <strong>Attach</strong>, or add the current editor selection with the command palette.</li>
+        <li>Pick a model, variant, and agent above the composer.</li>
+        {state.connection.status !== "connected" && <li>Waiting for the OpenCode CLI to start or reconnect…</li>}
+      </ul>
+    </div>
+  );
+}
+
+function App() {
+  const [state, setState] = useState<ChatState | null>(null);
+  const [showHistory, setShowHistory] = useState(false);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const lastSession = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const message = event.data as HostToWebviewMessage | undefined;
+      if (!message || typeof message !== "object") return;
+      if (message.type === "state") {
+        setState(message.state);
+      } else if (message.type === "insertText" && typeof message.text === "string") {
+        window.dispatchEvent(new CustomEvent("opencode-insert", { detail: message.text }));
+      }
+    };
+    window.addEventListener("message", onMessage);
+    post({ type: "ready" });
+    return () => window.removeEventListener("message", onMessage);
+  }, []);
+
+  const activeID = state?.activeSessionID;
+  const messages = state?.messages;
+
+  useEffect(() => {
+    if (lastSession.current !== activeID) {
+      lastSession.current = activeID;
+      stickToBottom.current = true;
+      const container = scrollRef.current;
+      if (container) container.scrollTop = container.scrollHeight;
+      return;
+    }
+    const container = scrollRef.current;
+    if (container && stickToBottom.current) container.scrollTop = container.scrollHeight;
+  }, [activeID, messages]);
+
+  if (!state) {
+    return (
+      <div class="app">
+        <div class="empty-state">
+          <p>Loading OpenCode Chat…</p>
+        </div>
+      </div>
+    );
+  }
+
+  const connection = state.connection;
+  const statusLabel =
+    connection.status === "connected"
+      ? connection.version
+        ? `CLI v${connection.version}`
+        : "connected"
+      : connection.status === "connecting"
+        ? "connecting…"
+        : connection.status === "error"
+          ? "connection error"
+          : "offline";
+
+  const onMessagesClick = (event: MouseEvent) => {
+    const target = event.target as HTMLElement | null;
+    const anchor = target && typeof target.closest === "function" ? (target.closest("a") as HTMLAnchorElement | null) : null;
+    if (!anchor) return;
+    const href = anchor.getAttribute("href");
+    if (!href) return;
+    const parsed = parseHref(href);
+    event.preventDefault();
+    event.stopPropagation();
+    if (!parsed) return;
+    if ("external" in parsed) post({ type: "openLink", url: parsed.external });
+    else post({ type: "openFile", path: parsed.file, ...(parsed.line ? { line: parsed.line } : {}) });
+  };
+
+  return (
+    <div class="app">
+      <header>
+        <div class="title-row">
+          <span class="brand">OpenCode</span>
+          <ConnectionDot status={connection.status} />
+          <span class="conn-label" title={connection.error || connection.directory}>
+            {statusLabel}
+          </span>
+          <button
+            class="icon-btn"
+            title="Reconnect"
+            aria-label="Reconnect"
+            onClick={() => post({ type: "reconnect" })}
+          >
+            ↻
+          </button>
+        </div>
+        {connection.directory && (
+          <div class="directory" title={connection.directory}>
+            {connection.directory}
+          </div>
+        )}
+        <div class="tabs-row">
+          <div class="tabs" role="tablist" aria-label="Open chats">
+            {state.sessions.map((tab) => {
+              const active = tab.id === state.activeSessionID;
+              return (
+                <div class={`tab${active ? " active" : ""}`} key={tab.id}>
+                  {tab.busy && <span class="spinner-dot" title="Working" />}
+                  <button
+                    class="tab-label"
+                    role="tab"
+                    aria-selected={active}
+                    title={tab.title || "Untitled chat"}
+                    onClick={() => post({ type: "selectSession", sessionID: tab.id })}
+                  >
+                    {tab.title || "Untitled chat"}
+                  </button>
+                  <button
+                    class="tab-close"
+                    title="Close tab"
+                    aria-label="Close tab"
+                    onClick={() => post({ type: "closeTab", sessionID: tab.id })}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <div class="tabs-actions">
+            <button class="icon-btn" title="New chat" aria-label="New chat" onClick={() => post({ type: "newSession" })}>
+              ＋
+            </button>
+            <button
+              class="icon-btn"
+              title="Recent sessions"
+              aria-label="Recent sessions"
+              aria-expanded={showHistory}
+              onClick={() => {
+                setShowHistory((value) => !value);
+                post({ type: "refreshSessions" });
+              }}
+            >
+              ☰
+            </button>
+          </div>
+        </div>
+        {showHistory && <HistoryPanel state={state} onClose={() => setShowHistory(false)} />}
+      </header>
+
+      {connection.status === "connecting" && (
+        <div class="banner info">
+          <span>Starting OpenCode service and connecting…</span>
+        </div>
+      )}
+      {connection.status !== "connected" && connection.error && (
+        <div class="banner error">
+          <span>{connection.error}</span>
+          <button onClick={() => post({ type: "reconnect" })}>Reconnect</button>
+        </div>
+      )}
+      {state.error && (
+        <div class="banner error">
+          <span>{state.error}</span>
+        </div>
+      )}
+
+      <div class="main">
+        <div
+          class="messages"
+          ref={scrollRef}
+          onClick={onMessagesClick}
+          onScroll={(event) => {
+            const container = event.currentTarget;
+            stickToBottom.current = container.scrollHeight - container.scrollTop - container.clientHeight < 80;
+          }}
+        >
+          {state.activeSessionID && state.messages.length === 0 && !state.busy && (
+            <div class="system-note">No messages in this chat yet.</div>
+          )}
+          {(!state.activeSessionID || state.messages.length === 0) && !state.busy && <EmptyState state={state} />}
+          {state.messages.map((message) => (
+            <MessageView key={message.id} message={message} />
+          ))}
+          {state.busy && (
+            <div class="working">
+              <span class="tool-status running" aria-hidden="true" />
+              <span>{state.statusText ?? "Working…"}</span>
+            </div>
+          )}
+        </div>
+
+        <div class="pending-cards">
+          {state.permissions.map((card) => (
+            <PermissionCardView key={card.requestID} card={card} />
+          ))}
+          {state.forms.map((card) => (
+            <FormCardView key={card.formID} card={card} />
+          ))}
+        </div>
+
+        <Composer key={state.activeSessionID ?? "new-chat"} state={state} />
+      </div>
+    </div>
+  );
+}
+
+const container = document.getElementById("root");
+if (container) render(<App />, container);

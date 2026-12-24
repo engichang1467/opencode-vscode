@@ -1,0 +1,192 @@
+{
+  "name": "opencode-vscode",
+  "displayName": "OpenCode Chat",
+  "description": "Native VS Code chat client for the OpenCode CLI, built on the official @opencode/client.",
+  "version": "0.1.0",
+  "publisher": "local",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.94.0"
+  },
+  "categories": [
+    "AI",
+    "Chat",
+    "Programming Languages"
+  ],
+  "keywords": [
+    "opencode",
+    "ai",
+    "agent",
+    "chat"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onView:opencodeChat.chatView"
+  ],
+  "main": "./dist/extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "opencodeChat",
+          "title": "OpenCode",
+          "icon": "media/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "opencodeChat": [
+        {
+          "type": "webview",
+          "id": "opencodeChat.chatView",
+          "name": "Chat"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "opencodeChat.newSession",
+        "title": "OpenCode: New Chat",
+        "icon": "$(add)"
+      },
+      {
+        "command": "opencodeChat.focus",
+        "title": "OpenCode: Focus Chat"
+      },
+      {
+        "command": "opencodeChat.addSelection",
+        "title": "OpenCode: Add Selection to Chat"
+      },
+      {
+        "command": "opencodeChat.addFile",
+        "title": "OpenCode: Add File to Chat"
+      },
+      {
+        "command": "opencodeChat.explainSelection",
+        "title": "OpenCode: Explain Selection"
+      },
+      {
+        "command": "opencodeChat.refactorSelection",
+        "title": "OpenCode: Refactor Selection"
+      },
+      {
+        "command": "opencodeChat.generateTests",
+        "title": "OpenCode: Generate Tests"
+      },
+      {
+        "command": "opencodeChat.stop",
+        "title": "OpenCode: Stop Generation"
+      },
+      {
+        "command": "opencodeChat.showLogs",
+        "title": "OpenCode: Show Logs"
+      },
+      {
+        "command": "opencodeChat.reconnect",
+        "title": "OpenCode: Reconnect"
+      },
+      {
+        "command": "opencodeChat.openDiff",
+        "title": "OpenCode: Open File Changes"
+      },
+      {
+        "command": "opencodeChat.pickCommand",
+        "title": "OpenCode: Insert Command or Skill"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "opencodeChat.newSession",
+          "when": "view == opencodeChat.chatView",
+          "group": "navigation"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "opencodeChat.addSelection",
+          "when": "editorHasSelection",
+          "group": "opencode@1"
+        },
+        {
+          "command": "opencodeChat.addFile",
+          "group": "opencode@2"
+        },
+        {
+          "command": "opencodeChat.explainSelection",
+          "when": "editorHasSelection",
+          "group": "opencode@3"
+        },
+        {
+          "command": "opencodeChat.refactorSelection",
+          "when": "editorHasSelection",
+          "group": "opencode@4"
+        },
+        {
+          "command": "opencodeChat.generateTests",
+          "when": "editorHasSelection",
+          "group": "opencode@5"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "opencodeChat.focus",
+        "key": "cmd+alt+o",
+        "mac": "cmd+alt+o",
+        "win": "ctrl+alt+o",
+        "linux": "ctrl+alt+o"
+      },
+      {
+        "command": "opencodeChat.addSelection",
+        "key": "cmd+alt+k",
+        "mac": "cmd+alt+k",
+        "win": "ctrl+alt+k",
+        "linux": "ctrl+alt+k",
+        "when": "editorTextFocus && editorHasSelection"
+      },
+      {
+        "command": "opencodeChat.stop",
+        "key": "cmd+alt+backspace",
+        "mac": "cmd+alt+backspace",
+        "win": "ctrl+alt+backspace",
+        "linux": "ctrl+alt+backspace"
+      }
+    ],
+    "configuration": {
+      "title": "OpenCode Chat",
+      "properties": {
+        "opencodeChat.binaryPath": {
+          "type": "string",
+          "default": "",
+          "description": "Absolute path to the opencode CLI. Leave empty to auto-detect."
+        },
+        "opencodeChat.notifyOnComplete": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification when a chat finishes while the OpenCode view is hidden."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "node esbuild.mjs",
+    "watch": "node esbuild.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.mjs",
+    "package": "npm run typecheck && npm run build && vsce package --no-dependencies --allow-missing-repository"
+  },
+  "dependencies": {
+    "@opencode/client": "2.6.7",
+    "dompurify": "^3.2.6",
+    "marked": "^15.0.12",
+    "preact": "^10.26.9"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/vscode": "^1.94.0",
+    "@vscode/vsce": "^3.6.0",
+    "esbuild": "^0.25.5",
+    "typescript": "^5.8.3"
+  }
+}
