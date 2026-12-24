@@ -18,7 +18,7 @@ import type {
   UiToolPart,
   WebviewToHostMessage,
 } from "../protocol";
-import { filterModels } from "../core";
+import { filterModels, splitSideThread } from "../core";
 import "./style.css";
 
 type VoiceMessage = Extract<HostToWebviewMessage, { type: "voice" }>;
@@ -184,6 +184,7 @@ function HistoryPanel({
             }}
           >
             <span class="history-title">
+              {item.sideThread ? "↳ " : ""}
               {item.title || "Untitled chat"}
               {item.busy ? " · working" : ""}
               {open.has(item.id) ? " · open" : ""}
@@ -1025,6 +1026,8 @@ function App() {
   const scrollRef = useRef<HTMLDivElement>(null);
   const stickToBottom = useRef(true);
   const lastSession = useRef<string | undefined>(undefined);
+  const [showInherited, setShowInherited] = useState(false);
+  useEffect(() => setShowInherited(false), [state?.activeSessionID]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
@@ -1069,6 +1072,13 @@ function App() {
   }
 
   const connection = state.connection;
+  const sideThread = state.sessions.find((tab) => tab.id === state.activeSessionID)?.sideThread;
+  const thread = splitSideThread(state.messages, sideThread);
+  const parentTitle = sideThread
+    ? state.sessions.find((tab) => tab.id === sideThread.parentID)?.title ||
+      state.recentSessions.find((item) => item.id === sideThread.parentID)?.title ||
+      "the main thread"
+    : "";
   const statusLabel =
     connection.status === "connected"
       ? connection.version
@@ -1128,9 +1138,10 @@ function App() {
                     class="tab-label"
                     role="tab"
                     aria-selected={active}
-                    title={tab.title || "Untitled chat"}
+                    title={tab.sideThread ? `Side thread of “${tab.title || "Untitled chat"}”` : tab.title || "Untitled chat"}
                     onClick={() => post({ type: "selectSession", sessionID: tab.id })}
                   >
+                    {tab.sideThread ? "↳ " : ""}
                     {tab.title || "Untitled chat"}
                   </button>
                   <button
@@ -1148,6 +1159,15 @@ function App() {
           <div class="tabs-actions">
             <button class="icon-btn" title="New chat" aria-label="New chat" onClick={() => post({ type: "newSession" })}>
               ＋
+            </button>
+            <button
+              class="icon-btn"
+              title="Side thread: ask about this chat without adding to it"
+              aria-label="Start a side thread"
+              disabled={!state.activeSessionID || state.messages.length === 0}
+              onClick={() => post({ type: "openSideThread" })}
+            >
+              ⑂
             </button>
             <button
               class="icon-btn"
@@ -1197,7 +1217,34 @@ function App() {
             <div class="system-note">No messages in this chat yet.</div>
           )}
           {(!state.activeSessionID || state.messages.length === 0) && !state.busy && <EmptyState state={state} />}
-          {state.messages.map((message) => (
+          {sideThread && (
+            <div class="side-thread-banner">
+              <span>
+                ↳ Side thread of <strong>{parentTitle}</strong>. It sees that whole chat; nothing here is added to it.
+              </span>
+              <span class="side-thread-actions">
+                {thread.inherited.length > 0 && (
+                  <button class="btn link" onClick={() => setShowInherited((value) => !value)}>
+                    {showInherited ? "Hide" : "Show"} {thread.inherited.length} earlier message{thread.inherited.length === 1 ? "" : "s"}
+                  </button>
+                )}
+                <button class="btn link" onClick={() => post({ type: "selectSession", sessionID: sideThread.parentID })}>
+                  Back to main thread
+                </button>
+              </span>
+            </div>
+          )}
+          {sideThread && showInherited && (
+            <div class="side-thread-inherited">
+              {thread.inherited.map((message) => (
+                <MessageView key={message.id} message={message} />
+              ))}
+            </div>
+          )}
+          {sideThread && thread.own.length === 0 && !state.busy && (
+            <div class="system-note">Ask a side question about this chat. The main thread stays as it is.</div>
+          )}
+          {thread.own.map((message) => (
             <MessageView key={message.id} message={message} />
           ))}
           {state.busy && (

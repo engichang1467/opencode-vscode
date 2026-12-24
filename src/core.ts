@@ -4,6 +4,7 @@ import type {
   FormFieldOption,
   FormWhenCard,
   ModelChoice,
+  SideThread,
   UiMessage,
   UiPart,
   UiToolPart,
@@ -158,7 +159,8 @@ export function mapServerMessage(raw: unknown): UiMessage | undefined {
     case "system":
     case "synthetic": {
       const text = typeof raw.text === "string" ? raw.text : typeof raw.description === "string" ? raw.description : "";
-      if (!text) return undefined;
+      // OpenCode tells the agent a session is a fork; the side-thread banner already tells the user.
+      if (!text || text.startsWith("<fork-notice>")) return undefined;
       return { id, role: "system", text, time };
     }
     case "compaction": {
@@ -558,4 +560,21 @@ export function filterModels(models: ModelChoice[], query: string): ModelChoice[
     else byProvider.set(model.providerID, [model]);
   }
   return [...byProvider.values()].flat();
+}
+
+// ---- Side threads ----------------------------------------------------------------------
+
+/**
+ * Splits a side thread's messages into the history it copied from the main thread (sent before
+ * the fork was created) and its own. Messages with no time are new (local, still pending).
+ */
+export function splitSideThread<T extends { time?: number }>(messages: T[], thread: SideThread | undefined): { inherited: T[]; own: T[] } {
+  if (!thread) return { inherited: [], own: messages };
+  const inherited: T[] = [];
+  const own: T[] = [];
+  for (const message of messages) {
+    if (message.time !== undefined && message.time < thread.createdAt) inherited.push(message);
+    else own.push(message);
+  }
+  return { inherited, own };
 }

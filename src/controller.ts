@@ -69,10 +69,17 @@ function modelInput(model?: SessionModel): { providerID: string; id: string; var
     : { providerID: model.providerID, id: model.id };
 }
 
+function sideThreadFromInfo(info: SessionInfo): SessionTab["sideThread"] {
+  return info.fork?.sessionID && info.time?.created
+    ? { parentID: info.fork.sessionID, createdAt: info.time.created }
+    : undefined;
+}
+
 function tabFromInfo(tab: SessionTab, info: SessionInfo): SessionTab {
   return {
     ...tab,
     title: info.title || tab.title,
+    sideThread: sideThreadFromInfo(info) ?? tab.sideThread,
     busy: sessionBusy(info),
     agent: info.agent ?? tab.agent,
     model: info.model ?? tab.model,
@@ -84,6 +91,7 @@ function summaryFromInfo(info: SessionInfo): SessionSummary {
   return {
     id: info.id,
     title: info.title,
+    sideThread: sideThreadFromInfo(info),
     updated: info.time?.updated,
     created: info.time?.created,
     busy: sessionBusy(info),
@@ -225,6 +233,9 @@ export class ChatController implements vscode.Disposable {
         return;
       case "selectSession":
         if (typeof message.sessionID === "string") void this.selectSession(message.sessionID);
+        return;
+      case "openSideThread":
+        void this.openSideThread();
         return;
       case "closeTab":
         if (typeof message.sessionID === "string") this.closeTab(message.sessionID);
@@ -1027,6 +1038,34 @@ export class ChatController implements vscode.Disposable {
       return;
     }
     await this.activateSession(sessionID);
+  }
+
+  /**
+   * Forks the active chat so a side question gets the whole conversation as context while the
+   * main thread stays untouched. The webview hides the copied history (messages older than the fork).
+   */
+  private async openSideThread(): Promise<void> {
+    const client = this.client;
+    const parentID = this.state.activeSessionID;
+    if (!client || !parentID) return;
+    const parent = this.state.sessions.find((tab) => tab.id === parentID);
+    try {
+      const info = await client.session.fork({ sessionID: parentID });
+      const tab: SessionTab = tabFromInfo({ id: info.id, title: parent?.title, busy: false, openedAt: Date.now() }, info);
+      const index = this.state.sessions.findIndex((item) => item.id === parentID);
+      // Siblings of earlier side threads stay together, right after the parent.
+      let at = index + 1;
+      while (at < this.state.sessions.length && this.state.sessions[at].sideThread?.parentID === parentID) at++;
+      this.state.sessions = [...this.state.sessions.slice(0, at), tab, ...this.state.sessions.slice(at)];
+      this.state.attachments = [];
+      this.persistTabs();
+      await this.activateSession(info.id);
+      void this.refreshRecent();
+    } catch (error) {
+      this.state.error = `Could not start a side thread: ${errorText(error)}`;
+      this.output.appendLine(`[side-thread] ${errorText(error)}`);
+      this.broadcast(true);
+    }
   }
 
   private closeTab(sessionID: string): void {

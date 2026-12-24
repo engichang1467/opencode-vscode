@@ -5,6 +5,7 @@ Native VS Code chat client for the [OpenCode](https://opencode.ai) CLI, built on
 ## Features
 
 - Sidebar chat view with streaming Markdown responses, reasoning blocks, and tool call cards.
+- Side threads: **⑂** forks the current chat so you can ask a side question with the whole conversation as context, without adding to the main thread. The copied history stays hidden behind a one-line banner with a link back.
 - Session tabs persisted per workspace, plus a recent-sessions history panel.
 - Model, variant, and agent pickers driven by the local OpenCode service.
 - Interactive permission requests (allow once, always allow, reject) and structured form prompts.

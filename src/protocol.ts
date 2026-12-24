@@ -51,9 +51,13 @@ export type AgentChoice = {
 
 export type SessionModel = { providerID: string; id: string; variant?: string };
 
+/** A side thread: a fork of `parentID` whose messages older than `createdAt` are the parent's copied history. */
+export type SideThread = { parentID: string; createdAt: number };
+
 export type SessionTab = {
   id: string;
   title?: string;
+  sideThread?: SideThread;
   busy: boolean;
   agent?: string;
   model?: SessionModel;
@@ -64,6 +68,7 @@ export type SessionTab = {
 export type SessionSummary = {
   id: string;
   title?: string;
+  sideThread?: SideThread;
   updated?: number;
   created?: number;
   busy?: boolean;
@@ -153,6 +158,7 @@ export type WebviewToHostMessage =
   | { type: "newSession" }
   | { type: "selectSession"; sessionID: string }
   | { type: "closeTab"; sessionID: string }
+  | { type: "openSideThread" }
   | { type: "deleteSession"; sessionID: string }
   | { type: "refreshSessions" }
   | { type: "searchSessions"; query: string }

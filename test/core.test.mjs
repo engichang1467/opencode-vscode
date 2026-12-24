@@ -307,3 +307,13 @@ test("filterModels matches every word and keeps providers grouped", () => {
   assert.deepEqual(ids(core.filterModels(models, "anthropic claude")), ["claude-sonnet", "claude-opus"]);
   assert.deepEqual(ids(core.filterModels(models, "gpt")), []);
 });
+
+test("splitSideThread hides the history a side thread copied from its main thread", () => {
+  const messages = [{ id: "a", time: 100 }, { id: "b", time: 200 }, { id: "c", time: 900 }, { id: "local" }];
+  const ids = (list) => list.map((message) => message.id);
+  const split = core.splitSideThread(messages, { parentID: "p", createdAt: 500 });
+  assert.deepEqual(ids(split.inherited), ["a", "b"]);
+  assert.deepEqual(ids(split.own), ["c", "local"]);
+  assert.deepEqual(ids(core.splitSideThread(messages, undefined).own), ["a", "b", "c", "local"]);
+  assert.equal(core.mapServerMessage({ id: "n", type: "synthetic", text: "<fork-notice>\nThis conversation is a fork" }), undefined);
+});
