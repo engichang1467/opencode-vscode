@@ -913,6 +913,105 @@ button.chip:hover {
   color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
 }
 
+.model-search {
+  position: relative;
+  flex: 1 1 100px;
+  min-width: 0;
+}
+
+.controls-row .model-select {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 3px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-dropdown-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.4)));
+  background: var(--vscode-dropdown-background, var(--vscode-input-background));
+  color: var(--vscode-dropdown-foreground, var(--vscode-input-foreground));
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.model-label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.model-caret {
+  opacity: 0.7;
+}
+
+/* Opens upward: the composer sits at the bottom of the view. */
+.model-popover {
+  position: absolute;
+  bottom: calc(100% + 4px);
+  left: 0;
+  z-index: 20;
+  width: max(100%, 240px);
+  max-width: calc(100vw - 16px);
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.4)));
+  background: var(--vscode-quickInput-background, var(--vscode-dropdown-background));
+  color: var(--vscode-quickInput-foreground, var(--vscode-foreground));
+  box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+}
+
+.model-filter {
+  width: 100%;
+  box-sizing: border-box;
+  margin-bottom: 4px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font: inherit;
+  outline: none;
+}
+
+.model-filter:focus {
+  border-color: var(--vscode-focusBorder);
+}
+
+.model-list {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.model-group {
+  padding: 6px 6px 2px;
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.model-option {
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.model-option.active {
+  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground));
+  color: var(--vscode-quickInputList-focusForeground, var(--vscode-list-activeSelectionForeground));
+}
+
+.model-option.selected {
+  font-weight: 600;
+}
+
+.model-empty {
+  padding: 6px 8px;
+  color: var(--vscode-descriptionForeground);
+}
+
 .controls-row select.variant {
   flex: 0 1 90px;
 }

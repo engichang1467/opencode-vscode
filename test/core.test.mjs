@@ -293,3 +293,17 @@ test("editor context: label, prompt block, and stripping it back out of history"
   const huge = core.formatEditorContext({ ...selected, selectedText: "x".repeat(25000) });
   assert.match(huge, /truncated to 20000 characters/);
 });
+
+test("filterModels matches every word and keeps providers grouped", () => {
+  const models = [
+    { providerID: "anthropic", providerName: "Anthropic", id: "claude-sonnet", name: "Claude Sonnet" },
+    { providerID: "opencode", providerName: "OpenCode Zen", id: "deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash" },
+    { providerID: "anthropic", providerName: "Anthropic", id: "claude-opus", name: "Claude Opus" },
+  ];
+  const ids = (list) => list.map((model) => model.id);
+  assert.deepEqual(ids(core.filterModels(models, "")), ["claude-sonnet", "claude-opus", "deepseek-v4.1-flash"]);
+  assert.deepEqual(ids(core.filterModels(models, "OPUS")), ["claude-opus"]);
+  assert.deepEqual(ids(core.filterModels(models, "zen flash")), ["deepseek-v4.1-flash"]);
+  assert.deepEqual(ids(core.filterModels(models, "anthropic claude")), ["claude-sonnet", "claude-opus"]);
+  assert.deepEqual(ids(core.filterModels(models, "gpt")), []);
+});

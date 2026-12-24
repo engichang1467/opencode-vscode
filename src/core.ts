@@ -3,6 +3,7 @@ import type {
   FormFieldCard,
   FormFieldOption,
   FormWhenCard,
+  ModelChoice,
   UiMessage,
   UiPart,
   UiToolPart,
@@ -538,4 +539,23 @@ export function editorContextLabelFromText(text: string): string | undefined {
 
 export function stripEditorContext(text: string): string {
   return text.replace(/\s*<ide_context>[\s\S]*?<\/ide_context>\s*$/, "");
+}
+
+// ---- Model search ----------------------------------------------------------------------
+
+/**
+ * Models whose provider, name or id contain every word of the query, kept grouped by
+ * provider (in first-seen order) so the picker can show one header per provider.
+ */
+export function filterModels(models: ModelChoice[], query: string): ModelChoice[] {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const byProvider = new Map<string, ModelChoice[]>();
+  for (const model of models) {
+    const haystack = `${model.providerName ?? ""} ${model.providerID} ${model.name} ${model.id}`.toLowerCase();
+    if (!words.every((word) => haystack.includes(word))) continue;
+    const list = byProvider.get(model.providerID);
+    if (list) list.push(model);
+    else byProvider.set(model.providerID, [model]);
+  }
+  return [...byProvider.values()].flat();
 }

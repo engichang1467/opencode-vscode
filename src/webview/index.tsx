@@ -1,4 +1,4 @@
-import { render } from "preact";
+import { Fragment, render } from "preact";
 import { memo } from "preact/compat";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import DOMPurify from "dompurify";
@@ -18,6 +18,7 @@ import type {
   UiToolPart,
   WebviewToHostMessage,
 } from "../protocol";
+import { filterModels } from "../core";
 import "./style.css";
 
 type VoiceMessage = Extract<HostToWebviewMessage, { type: "voice" }>;
@@ -595,6 +596,127 @@ function FormCardView({ card }: { card: FormCard }) {
 
 // ---- Composer ----------------------------------------------------------------------
 
+function ModelSearch({
+  models,
+  selected,
+  currentModel,
+  onPick,
+}: {
+  models: ModelChoice[];
+  selected?: SessionModel;
+  currentModel?: ModelChoice;
+  onPick: (model: ModelChoice) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [active, setActive] = useState(0);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const matches = useMemo(() => filterModels(models, query), [models, query]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  useEffect(() => {
+    listRef.current?.querySelector(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [active, open]);
+
+  const show = () => {
+    setQuery("");
+    const index = currentModel ? filterModels(models, "").indexOf(currentModel) : 0;
+    setActive(Math.max(0, index));
+    setOpen(true);
+  };
+  const pick = (model: ModelChoice | undefined) => {
+    if (!model) return;
+    setOpen(false);
+    onPick(model);
+  };
+
+  const label = currentModel?.name ?? selected?.id ?? "Default model";
+  let lastProvider: string | undefined;
+  return (
+    <div class="model-search" ref={rootRef}>
+      <button
+        class="model-select"
+        title={currentModel ? `${currentModel.providerName || currentModel.providerID} / ${currentModel.name}` : "Model"}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        onClick={() => (open ? setOpen(false) : show())}
+      >
+        <span class="model-label">{label}</span>
+        <span class="model-caret">▾</span>
+      </button>
+      {open && (
+        <div class="model-popover">
+          <input
+            class="model-filter"
+            type="text"
+            placeholder="Search models…"
+            aria-label="Search models"
+            role="combobox"
+            aria-controls="model-list"
+            aria-activedescendant={matches[active] ? `model-option-${active}` : undefined}
+            autoFocus
+            value={query}
+            onInput={(event) => {
+              setQuery(event.currentTarget.value);
+              setActive(0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setActive((index) => Math.min(index + 1, matches.length - 1));
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setActive((index) => Math.max(index - 1, 0));
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                pick(matches[active]);
+              } else if (event.key === "Escape") {
+                event.preventDefault();
+                setOpen(false);
+              }
+            }}
+          />
+          <div class="model-list" id="model-list" role="listbox" ref={listRef}>
+            {matches.length === 0 && <div class="model-empty">No models match “{query}”</div>}
+            {matches.map((model, index) => {
+              const provider = model.providerName || model.providerID;
+              const header = provider !== lastProvider ? provider : undefined;
+              lastProvider = provider;
+              const isSelected = selected?.providerID === model.providerID && selected?.id === model.id;
+              return (
+                <Fragment key={`${model.providerID}/${model.id}`}>
+                  {header && <div class="model-group">{header}</div>}
+                  <div
+                    id={`model-option-${index}`}
+                    data-index={index}
+                    role="option"
+                    aria-selected={isSelected}
+                    class={`model-option${index === active ? " active" : ""}${isSelected ? " selected" : ""}`}
+                    onMouseEnter={() => setActive(index)}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => pick(model)}
+                  >
+                    {model.name}
+                  </div>
+                </Fragment>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const ModelPicker = memo(function ModelPicker({
   models,
   selected,
@@ -602,29 +724,11 @@ const ModelPicker = memo(function ModelPicker({
   models: ModelChoice[];
   selected?: SessionModel;
 }) {
-  const groups = useMemo(() => {
-    const byProvider = new Map<string, ModelChoice[]>();
-    for (const model of models) {
-      const list = byProvider.get(model.providerID);
-      if (list) list.push(model);
-      else byProvider.set(model.providerID, [model]);
-    }
-    return [...byProvider.entries()];
-  }, [models]);
-
   const currentModel = selected ? models.find((m) => m.providerID === selected.providerID && m.id === selected.id) : undefined;
-  const selectedValue = selected ? JSON.stringify([selected.providerID, selected.id]) : "";
   const variants = currentModel?.variants ?? [];
 
-  const onModelChange = (value: string) => {
-    try {
-      const parsed = JSON.parse(value) as unknown;
-      if (Array.isArray(parsed) && typeof parsed[0] === "string" && typeof parsed[1] === "string") {
-        post({ type: "switchModel", providerID: parsed[0], id: parsed[1] });
-      }
-    } catch {
-      // Ignore malformed select values.
-    }
+  const onModelChange = (model: ModelChoice) => {
+    post({ type: "switchModel", providerID: model.providerID, id: model.id });
   };
 
   const onVariantChange = (variant: string) => {
@@ -639,26 +743,7 @@ const ModelPicker = memo(function ModelPicker({
 
   return (
     <>
-      <select
-        class="model-select"
-        title="Model"
-        value={selectedValue}
-        onChange={(event) => onModelChange(event.currentTarget.value)}
-      >
-        {!selected && <option value="">Default model</option>}
-        {selected && !currentModel && (
-          <option value={selectedValue}>{selected.id}</option>
-        )}
-        {groups.map(([providerID, providerModels]) => (
-          <optgroup key={providerID} label={providerModels[0]?.providerName || providerID}>
-            {providerModels.map((model) => (
-              <option key={`${model.providerID}/${model.id}`} value={JSON.stringify([model.providerID, model.id])}>
-                {model.name}
-              </option>
-            ))}
-          </optgroup>
-        ))}
-      </select>
+      <ModelSearch models={models} selected={selected} currentModel={currentModel} onPick={onModelChange} />
       {selected && variants.length > 0 && (
         <select
           class="variant"
