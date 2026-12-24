@@ -234,6 +234,10 @@ export class ChatController implements vscode.Disposable {
       case "selectSession":
         if (typeof message.sessionID === "string") void this.selectSession(message.sessionID);
         return;
+      case "copyText":
+        // The host clipboard works whatever the webview's clipboard permissions are.
+        if (typeof message.text === "string") void vscode.env.clipboard.writeText(message.text);
+        return;
       case "openSideThread":
         void this.openSideThread();
         return;

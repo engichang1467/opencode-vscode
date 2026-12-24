@@ -317,3 +317,19 @@ test("splitSideThread hides the history a side thread copied from its main threa
   assert.deepEqual(ids(core.splitSideThread(messages, undefined).own), ["a", "b", "c", "local"]);
   assert.equal(core.mapServerMessage({ id: "n", type: "synthetic", text: "<fork-notice>\nThis conversation is a fork" }), undefined);
 });
+
+test("messageCopyText copies the user's words or the model's answer without reasoning or tools", () => {
+  assert.equal(core.messageCopyText({ id: "u", role: "user", text: "hi there" }), "hi there");
+  const answer = {
+    id: "a",
+    role: "assistant",
+    parts: [
+      { kind: "reasoning", text: "thinking" },
+      { kind: "text", text: "First **bold**\n" },
+      { kind: "tool", id: "t", tool: "read", status: "completed" },
+      { kind: "text", text: "  " },
+      { kind: "text", text: "Second" },
+    ],
+  };
+  assert.equal(core.messageCopyText(answer), "First **bold**\n\nSecond");
+});

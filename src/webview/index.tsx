@@ -18,7 +18,7 @@ import type {
   UiToolPart,
   WebviewToHostMessage,
 } from "../protocol";
-import { filterModels, splitSideThread } from "../core";
+import { filterModels, messageCopyText, splitSideThread } from "../core";
 import "./style.css";
 
 type VoiceMessage = Extract<HostToWebviewMessage, { type: "voice" }>;
@@ -269,10 +269,40 @@ function ToolCard({ part }: { part: UiToolPart }) {
   );
 }
 
+function CopyButton({ message }: { message: UiMessage }) {
+  const [copied, setCopied] = useState(false);
+  const text = messageCopyText(message);
+  if (!text) return null;
+  return (
+    <button
+      class="copy-btn"
+      title={copied ? "Copied" : "Copy"}
+      aria-label={copied ? "Copied" : "Copy message"}
+      onClick={() => {
+        post({ type: "copyText", text });
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1200);
+      }}
+    >
+      <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" aria-hidden="true">
+        {copied ? (
+          <path d="M3 8.5l3 3 7-7" stroke-linecap="round" stroke-linejoin="round" />
+        ) : (
+          <>
+            <rect x="5.5" y="5.5" width="8" height="8" rx="1.5" />
+            <path d="M10.5 3.5v-.5a1.5 1.5 0 0 0-1.5-1.5H4A1.5 1.5 0 0 0 2.5 3v5A1.5 1.5 0 0 0 4 9.5h.5" />
+          </>
+        )}
+      </svg>
+    </button>
+  );
+}
+
 const MessageView = memo(function MessageView({ message }: { message: UiMessage }) {
   if (message.role === "user") {
     return (
       <div class="message user">
+        <CopyButton message={message} />
         <div class="user-text">{message.text}</div>
         {message.files && message.files.length > 0 && (
           <div class="file-chips">
@@ -303,7 +333,10 @@ const MessageView = memo(function MessageView({ message }: { message: UiMessage 
 
   return (
     <div class="message assistant">
-      <div class="assistant-label">OpenCode</div>
+      <div class="assistant-head">
+        <span class="assistant-label">OpenCode</span>
+        {!message.pending && <CopyButton message={message} />}
+      </div>
       {parts.map((part, index) => {
         if (part.kind === "text") {
           if (!part.text) return null;

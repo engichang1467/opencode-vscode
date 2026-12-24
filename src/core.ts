@@ -578,3 +578,12 @@ export function splitSideThread<T extends { time?: number }>(messages: T[], thre
   }
   return { inherited, own };
 }
+
+/** What the copy button puts on the clipboard: the user's words, or the model's answer as markdown (no reasoning or tool output). */
+export function messageCopyText(message: UiMessage): string {
+  if (message.role !== "assistant") return message.text ?? "";
+  return (message.parts ?? [])
+    .filter((part) => part.kind === "text" && part.text.trim())
+    .map((part) => (part as { text: string }).text.trim())
+    .join("\n\n");
+}

@@ -159,6 +159,7 @@ export type WebviewToHostMessage =
   | { type: "selectSession"; sessionID: string }
   | { type: "closeTab"; sessionID: string }
   | { type: "openSideThread" }
+  | { type: "copyText"; text: string }
   | { type: "deleteSession"; sessionID: string }
   | { type: "refreshSessions" }
   | { type: "searchSessions"; query: string }
