@@ -1037,8 +1037,10 @@ function Composer({ state }: { state: ChatState }) {
               Stop
             </button>
           )}
-          <button class="btn primary" disabled={!draft.trim()} onClick={send}>
-            Send
+          <button class="btn primary" title="Send (Enter)" aria-label="Send" disabled={!draft.trim()} onClick={send}>
+            <svg class="mic-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M8 13.5v-11M3.5 7 8 2.5 12.5 7" />
+            </svg>
           </button>
         </div>
       </div>
