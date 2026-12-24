@@ -11,3 +11,4 @@ package-lock.json
 *.vsix
 *.log
 .DS_Store
+tools/**

@@ -1,6 +1,8 @@
-# OpenCode Chat for VS Code
+# OpenCode Chat for VS Code (unofficial)
 
-Native VS Code chat client for the [OpenCode](https://opencode.ai) CLI, built on the official `@opencode/client` and `@opencode/client/service` packages.
+Unofficial VS Code client for [OpenCode](https://opencode.ai), built on OpenCode's published `@opencode/client` and `@opencode/client/service` packages.
+
+> This is a community project. It is not made, endorsed or supported by the OpenCode team. "OpenCode" is the name of their project, used here only to say what this extension works with. Report problems with this extension in this repository, not to OpenCode.
 
 ## Features
 
@@ -14,12 +16,49 @@ Native VS Code chat client for the [OpenCode](https://opencode.ai) CLI, built on
 - Editor context: the file you are on, and any lines you highlight, are sent with each prompt (shown as a chip above the composer; click it to leave them out).
 - Attachments via file picker or editor context menu commands (explain, refactor, generate tests).
 - File change viewer using VS Code's native diff editor.
-- Local voice input: the **Mic** button (or `Cmd+Alt+V`) streams speech into the composer through a local whisper.cpp `whisper-stream` helper, the same one the OpenCode desktop voice plugin uses. Nothing leaves the machine.
+- Local voice input (optional, needs a one-time setup, see [Voice input](#voice-input-optional)): the microphone button (or `Cmd+Alt+V`) streams speech into the composer through a local whisper.cpp helper. Nothing leaves the machine.
 
 ## Requirements
 
 - VS Code 1.94 or newer.
 - OpenCode CLI installed. The extension runs `opencode serve --service` and discovers the endpoint with the official service helper. Set `opencodeChat.binaryPath` if the CLI is not on `PATH`.
+
+## Voice input (optional)
+
+Everything else works without this. The microphone button needs two things on your machine:
+
+| What | Default path | Size |
+| --- | --- | --- |
+| `whisper-stream`, a small speech-to-text helper built from [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | `~/.local/bin/whisper-stream` | a few MB |
+| The `base.en` Whisper model (English) | `~/.cache/opencode/whisper/ggml-base.en.bin` | about 148 MB |
+
+The helper is **not** the stock whisper.cpp `whisper-stream`: it is whisper.cpp 1.9.6's `stream` example with changes for push-to-talk (it loads the model once and stays ready, starts and stops recording when the extension tells it to, and skips silent audio). The changed source is in [`tools/whisper-stream/stream.cpp`](tools/whisper-stream/stream.cpp). A stock build won't work.
+
+### Install
+
+1. Install the build tools:
+   - macOS: `brew install cmake sdl2` (and the Xcode Command Line Tools: `xcode-select --install`)
+   - Debian/Ubuntu: `sudo apt install cmake build-essential libsdl2-dev curl`
+2. From a clone of this repository, run:
+
+   ```sh
+   ./tools/whisper-stream/install.sh
+   ```
+
+   It downloads whisper.cpp 1.9.6, builds the helper with the changed `stream.cpp`, installs it to `~/.local/bin/whisper-stream`, and downloads the `base.en` model to `~/.cache/opencode/whisper/`. It takes a few minutes. If the model is already there it isn't downloaded again.
+3. Reload VS Code (**Developer: Reload Window**). The first press of the microphone button may ask for microphone access; allow it for VS Code.
+
+### Which model
+
+`base.en` is the default and the one the extension is tuned for: it is fast enough to transcribe while you speak on a laptop CPU and accurate for English. Other models from the same [whisper.cpp model list](https://huggingface.co/ggerganov/whisper.cpp) work too:
+
+- **Faster, less accurate:** `MODEL=tiny.en ./tools/whisper-stream/install.sh`
+- **More accurate, slower:** `MODEL=small.en ./tools/whisper-stream/install.sh`
+- **Other languages:** use a model without `.en` (for example `MODEL=base`), then set `opencodeChat.voice.language` to your language code (such as `de` or `ja`).
+
+When you use a model other than `base.en`, point `opencodeChat.voice.modelPath` at it, for example `~/.cache/opencode/whisper/ggml-small.en.bin`. To install somewhere else, set `BIN_DIR` or `MODEL_DIR` when running the script and update `opencodeChat.voice.streamerPath` / `opencodeChat.voice.modelPath` to match.
+
+If the helper or model is missing, the microphone button shows a message naming the path it looked for.
 
 ## How it connects
 

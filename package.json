@@ -1,10 +1,14 @@
 {
   "name": "opencode-vscode",
-  "displayName": "OpenCode Chat",
-  "description": "Native VS Code chat client for the OpenCode CLI, built on the official @opencode/client.",
+  "displayName": "OpenCode Chat (Unofficial)",
+  "description": "Unofficial VS Code chat client for OpenCode. Not affiliated with the OpenCode team.",
   "version": "0.1.0",
   "publisher": "local",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/engichang1467/opencode-vscode.git"
+  },
   "engines": {
     "vscode": "^1.94.0"
   },
