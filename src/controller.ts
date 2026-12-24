@@ -12,12 +12,17 @@ import {
   type EditorContext,
   mapServerMessage,
   patchToBeforeAfter,
+  BUILTIN_COMMANDS,
+  messageCopyText,
+  parseBuiltin,
+  rankFiles,
   truncateTitle,
 } from "./core";
 import type { DiffDocuments } from "./diff";
 import {
   initialState,
   type ChatState,
+  type CommandChoice,
   type FormValue,
   type HostToWebviewMessage,
   type ModelChoice,
@@ -158,7 +163,7 @@ export class ChatController implements vscode.Disposable {
   private loadSeq = 0;
 
   private models: ModelChoice[] = [];
-  private commands: Array<{ name: string; description?: string }> = [];
+  private commands: CommandChoice[] = [];
   private skills: Array<{ id: string; name: string; description?: string }> = [];
   private defaultModel?: SessionModel;
   private defaultAgent?: string;
@@ -234,6 +239,9 @@ export class ChatController implements vscode.Disposable {
       case "selectSession":
         if (typeof message.sessionID === "string") void this.selectSession(message.sessionID);
         return;
+      case "runBuiltin":
+        if (typeof message.name === "string") void this.runBuiltin(message.name, typeof message.args === "string" ? message.args : "");
+        return;
       case "copyText":
         // The host clipboard works whatever the webview's clipboard permissions are.
         if (typeof message.text === "string") void vscode.env.clipboard.writeText(message.text);
@@ -290,6 +298,14 @@ export class ChatController implements vscode.Disposable {
         if (typeof message.sessionID === "string" && typeof message.formID === "string") {
           void this.cancelForm(message.sessionID, message.formID);
         }
+        return;
+      case "searchFiles":
+        if (typeof message.query === "string" && typeof message.requestID === "number") {
+          void this.searchFiles(message.requestID, message.query);
+        }
+        return;
+      case "mentionFile":
+        if (typeof message.path === "string" && this.directory) this.addAttachment(path.resolve(this.directory, message.path));
         return;
       case "pickAttachments":
         void this.pickAttachments();
@@ -452,6 +468,7 @@ export class ChatController implements vscode.Disposable {
       this.defaultAgent = this.state.agents.find((agent) => agent.id === "build")?.id ?? this.state.agents[0]?.id;
 
       this.commands = (commandsOut?.data ?? []).map((command) => ({ name: command.name, description: command.description }));
+      this.state.commands = this.commands;
       this.skills = (skillsOut?.data ?? []).map((skill) => ({ id: skill.id, name: skill.name, description: skill.description }));
 
       this.state.recentSessions = (recentOut?.data ?? []).map(summaryFromInfo);
@@ -770,6 +787,7 @@ export class ChatController implements vscode.Disposable {
   private clearActive(): void {
     this.loadSeq++;
     this.state.messages = [];
+    this.state.revertMessageID = undefined;
     this.state.permissions = [];
     this.state.forms = [];
     this.state.busy = false;
@@ -870,6 +888,7 @@ export class ChatController implements vscode.Disposable {
       this.state.permissions = (permissionsOut?.data ?? []).filter((item) => item.sessionID === sessionID).map((item) => cardFromPermission(item));
       this.state.forms = buildFormCards(formsOut ?? []).filter((form) => form.sessionID === sessionID);
       this.state.busy = sessionBusy(info);
+      this.state.revertMessageID = info.revert?.messageID;
       this.state.selectedModel = info.model ?? this.state.selectedModel;
       this.state.selectedAgent = info.agent ?? this.state.selectedAgent;
       this.broadcast(true);
@@ -972,6 +991,7 @@ export class ChatController implements vscode.Disposable {
       this.state.permissions = (permissionsOut?.data ?? []).filter((item) => item.sessionID === sessionID).map((item) => cardFromPermission(item));
       this.state.forms = buildFormCards(formsOut ?? []).filter((form) => form.sessionID === sessionID);
       this.state.busy = sessionBusy(info);
+      this.state.revertMessageID = info.revert?.messageID;
       this.state.selectedModel = info.model ?? this.state.selectedModel;
       this.state.selectedAgent = info.agent ?? this.state.selectedAgent;
       this.broadcast(true);
@@ -1127,6 +1147,8 @@ export class ChatController implements vscode.Disposable {
   private async send(text: string): Promise<void> {
     if (!this.directory || this.sending) return;
     if (!text.trim()) return;
+    const builtin = parseBuiltin(text);
+    if (builtin) return this.runBuiltin(builtin.name, builtin.args);
     const client = this.client;
     if (!client) {
       this.state.error = "Not connected to OpenCode yet. Reconnecting…";
@@ -1150,6 +1172,14 @@ export class ChatController implements vscode.Disposable {
     this.state.statusText = undefined;
     let sessionID = this.state.activeSessionID;
     let created = false;
+    // A new prompt after /undo makes the undo permanent, as in OpenCode's terminal app.
+    const revertID = this.state.revertMessageID;
+    if (sessionID && revertID) {
+      await client.session.revert.commit({ sessionID }).catch((error) => this.output.appendLine(`[undo] commit failed: ${errorText(error)}`));
+      const cut = this.state.messages.findIndex((item) => item.id === revertID);
+      if (cut >= 0) this.state.messages = this.state.messages.slice(0, cut);
+      this.state.revertMessageID = undefined;
+    }
 
     try {
       if (!sessionID) {
@@ -1430,6 +1460,368 @@ export class ChatController implements vscode.Disposable {
     this.broadcast(true);
   }
 
+  // ---- OpenCode built-in slash commands ----------------------------------------------
+
+  private async runBuiltin(name: string, args: string): Promise<void> {
+    const client = this.client;
+    const directory = this.directory;
+    if (!client || !directory) {
+      void this.ensureConnected();
+      return;
+    }
+    const sessionID = this.state.activeSessionID;
+    const needSession = (): string | undefined => {
+      if (!sessionID) void vscode.window.showInformationMessage(`OpenCode: /${name} needs an open chat.`);
+      return sessionID;
+    };
+    const terminal = (command: string) => {
+      const term = vscode.window.createTerminal({ name: "OpenCode", cwd: directory });
+      term.show();
+      if (command) term.sendText(command);
+    };
+    const binary = JSON.stringify(this.state.connection.binary ?? "opencode");
+    try {
+      switch (name) {
+        case "new":
+        case "clear":
+          return this.newSession();
+        case "fork":
+          if (needSession()) await this.openSideThread();
+          return;
+        case "mcps":
+          return this.showMcp();
+        case "debug":
+          return this.showLogs();
+        case "diff":
+          return this.openDiff();
+        case "reload":
+        case "restart":
+          return this.reconnect();
+        case "settings":
+          await vscode.commands.executeCommand("workbench.action.openSettings", "opencodeChat");
+          return;
+        case "themes":
+          await vscode.commands.executeCommand("workbench.action.selectTheme");
+          return;
+        case "terminal":
+          return terminal("");
+        case "connect":
+          return terminal(`${binary} auth login`);
+        case "update":
+          return terminal(`${binary} upgrade`);
+        case "copy": {
+          const last = [...this.state.messages].reverse().find((item) => item.role === "assistant" && messageCopyText(item));
+          if (!last) return void vscode.window.showInformationMessage("OpenCode: no assistant message to copy yet.");
+          await vscode.env.clipboard.writeText(messageCopyText(last));
+          return void vscode.window.showInformationMessage("OpenCode: copied the last assistant message.");
+        }
+        case "export": {
+          if (!needSession()) return;
+          const title = this.state.sessions.find((tab) => tab.id === sessionID)?.title ?? "OpenCode chat";
+          const body = this.state.messages
+            .filter((item) => item.role !== "system")
+            .map((item) => `## ${item.role === "user" ? "You" : "OpenCode"}\n\n${item.role === "user" ? (item.text ?? "") : messageCopyText(item)}`)
+            .join("\n\n");
+          const document = await vscode.workspace.openTextDocument({ language: "markdown", content: `# ${title}\n\n${body}\n` });
+          await vscode.window.showTextDocument(document, { preview: false });
+          return;
+        }
+        case "compact": {
+          const id = needSession();
+          if (!id) return;
+          await client.session.compact({ sessionID: id });
+          return void vscode.window.showInformationMessage("OpenCode: compacting this chat…");
+        }
+        case "rename": {
+          const id = needSession();
+          if (!id) return;
+          const current = this.state.sessions.find((tab) => tab.id === id)?.title;
+          const title = args || (await vscode.window.showInputBox({ prompt: "Rename chat", value: current ?? "" }))?.trim();
+          if (!title) return;
+          await client.session.update({ sessionID: id, title });
+          this.applyTitle(id, title);
+          this.broadcast(true);
+          return;
+        }
+        case "btw": {
+          const id = needSession();
+          if (!id) return;
+          const question = args || (await vscode.window.showInputBox({ prompt: "Side question (not added to the chat)" }))?.trim();
+          if (!question) return;
+          this.state.statusText = "Answering side question…";
+          this.broadcast(true);
+          try {
+            const answer = await client.session.generate({ sessionID: id, prompt: question });
+            if (this.state.activeSessionID !== id) return;
+            // Shown in this view only: OpenCode doesn't add it to the conversation, so it's gone after a reload.
+            this.state.messages = [
+              ...this.state.messages,
+              { id: `btw-${Date.now()}`, role: "assistant", parts: [{ kind: "text", text: `**btw:** ${question}\n\n${answer.text}` }], time: Date.now() },
+            ];
+          } finally {
+            this.state.statusText = undefined;
+            this.broadcast(true);
+          }
+          return;
+        }
+        case "undo":
+        case "redo":
+          return this.undoRedo(name);
+        case "models": {
+          const selected = this.state.selectedModel;
+          const picked = await vscode.window.showQuickPick(
+            this.state.models.map((model) => ({
+              label: model.name,
+              description: `${model.providerName ?? model.providerID}${selected?.providerID === model.providerID && selected.id === model.id ? " · current" : ""}`,
+              model,
+            })),
+            { placeHolder: "Switch model", matchOnDescription: true },
+          );
+          if (picked) await this.switchModel(picked.model.providerID, picked.model.id);
+          return;
+        }
+        case "variants": {
+          const selected = this.state.selectedModel;
+          const model = this.state.models.find((item) => item.providerID === selected?.providerID && item.id === selected?.id);
+          if (!selected || !model?.variants?.length) {
+            return void vscode.window.showInformationMessage("OpenCode: the current model has no variants.");
+          }
+          const picked = await vscode.window.showQuickPick(
+            model.variants.map((variant) => ({ label: variant, description: variant === selected.variant ? "current" : undefined })),
+            { placeHolder: `Variant for ${model.name}` },
+          );
+          if (picked) await this.switchModel(selected.providerID, selected.id, picked.label);
+          return;
+        }
+        case "agents": {
+          const picked = await vscode.window.showQuickPick(
+            this.state.agents
+              .filter((agent) => agent.mode !== "subagent")
+              .map((agent) => ({
+                label: agent.name,
+                description: agent.id === this.state.selectedAgent ? "current" : undefined,
+                detail: agent.description,
+                id: agent.id,
+              })),
+            { placeHolder: "Switch agent" },
+          );
+          if (picked) await this.switchAgent(picked.id);
+          return;
+        }
+        case "sessions":
+        case "open": {
+          await this.refreshRecent();
+          const picked = await vscode.window.showQuickPick(
+            this.state.recentSessions.map((item) => ({
+              label: item.title || "Untitled chat",
+              description: item.id === sessionID ? "current" : item.updated ? new Date(item.updated).toLocaleString() : undefined,
+              id: item.id,
+            })),
+            { placeHolder: "Switch session", matchOnDescription: true },
+          );
+          if (picked) await this.selectSession(picked.id);
+          return;
+        }
+        case "timeline": {
+          const picked = await vscode.window.showQuickPick(
+            this.state.messages
+              .filter((item) => item.role === "user" && item.text)
+              .map((item) => ({
+                label: (item.text ?? "").split("\n")[0].slice(0, 120),
+                description: item.time ? new Date(item.time).toLocaleTimeString() : undefined,
+                id: item.id,
+              })),
+            { placeHolder: "Jump to message" },
+          );
+          if (picked && this.webviewReady) this.post({ type: "scrollTo", messageID: picked.id });
+          return;
+        }
+        case "skills": {
+          const picked = await vscode.window.showQuickPick(
+            this.skills.map((skill) => ({ label: skill.name, detail: skill.description })),
+            { placeHolder: "Use a skill", matchOnDetail: true },
+          );
+          if (picked) this.insertText(`Use skill \`${picked.label}\`: `);
+          return;
+        }
+        case "plugins": {
+          const plugins = (await client.plugin.list({ location: { directory } })).data;
+          await vscode.window.showQuickPick(
+            plugins.map((plugin) => ({ label: plugin.id ?? "(unnamed)", description: `${plugin.source.type} · ${plugin.state.status}` })),
+            { placeHolder: `${plugins.length} plugins (read only)`, matchOnDescription: true },
+          );
+          return;
+        }
+        case "help": {
+          const picked = await vscode.window.showQuickPick(
+            [...BUILTIN_COMMANDS, ...this.commands].map((command) => ({
+              label: `/${command.name}`,
+              description: command.aliases?.length ? command.aliases.map((alias) => `/${alias}`).join(" ") : undefined,
+              detail: command.description,
+              command,
+            })),
+            { placeHolder: "OpenCode commands", matchOnDescription: true, matchOnDetail: true },
+          );
+          if (!picked) return;
+          if (BUILTIN_COMMANDS.includes(picked.command) && !picked.command.arguments) return this.runBuiltin(picked.command.name, "");
+          this.insertText(`/${picked.command.name} `);
+          return;
+        }
+        case "status": {
+          const connection = this.state.connection;
+          const tab = this.state.sessions.find((item) => item.id === sessionID);
+          const mcp = (await client.mcp.list({ location: { directory } }).catch(() => undefined))?.data ?? [];
+          const model = this.state.selectedModel;
+          const lines = [
+            `Connection: ${connection.status}${connection.version ? ` · CLI ${connection.version}` : ""}`,
+            `Binary: ${connection.binary ?? "unknown"}`,
+            `Folder: ${directory}`,
+            `Model: ${model ? `${model.providerID}/${model.id}${model.variant ? ` (${model.variant})` : ""}` : "default"}`,
+            `Agent: ${this.state.selectedAgent ?? "default"}`,
+            `MCP servers: ${mcp.filter((item) => item.status.status === "connected").length} of ${mcp.length} connected`,
+            `Chat: ${tab ? `${tab.title ?? "Untitled"} (${tab.id})` : "none open"}`,
+          ];
+          return void vscode.window.showInformationMessage("OpenCode status", { modal: true, detail: lines.join("\n") });
+        }
+        case "stats": {
+          const stats = await client.experimental.session.stats({});
+          const days = Math.max(1, Math.round((stats.range.to - stats.range.from) / 86_400_000));
+          const t = stats.tokens;
+          const lines = [
+            `Sessions: ${stats.sessions} · prompts: ${stats.prompts} · steps: ${stats.steps}`,
+            `Tokens: ${t.input.toLocaleString()} in · ${t.output.toLocaleString()} out · ${t.reasoning.toLocaleString()} reasoning · ${t.cache.read.toLocaleString()} cache read`,
+            `Cost: $${stats.cost.toFixed(2)}`,
+            `Active days: ${stats.activeDays}`,
+          ];
+          return void vscode.window.showInformationMessage(`OpenCode usage, last ${days} day${days === 1 ? "" : "s"}`, {
+            modal: true,
+            detail: lines.join("\n"),
+          });
+        }
+        case "usage": {
+          const limits = (await client.experimental.usage.limits({ location: { directory } }).catch(() => undefined))?.data;
+          const info = sessionID ? await client.session.get({ sessionID }) : undefined;
+          const lines = [
+            info
+              ? `This chat: ${info.tokens.input.toLocaleString()} tokens in · ${info.tokens.output.toLocaleString()} out · $${info.cost.toFixed(4)}`
+              : "No chat open.",
+            limits ? `Limits: ${JSON.stringify(limits)}` : "Your provider reports no usage limits.",
+          ];
+          return void vscode.window.showInformationMessage("OpenCode usage", { modal: true, detail: lines.join("\n") });
+        }
+        default:
+          return void vscode.window.showInformationMessage(`OpenCode: /${name} isn't available in VS Code.`);
+      }
+    } catch (error) {
+      void vscode.window.showErrorMessage(`OpenCode: /${name} failed: ${errorText(error)}`);
+    }
+  }
+
+  /**
+   * /undo hides the last prompt and everything after it (and puts the prompt back in the box);
+   * /redo brings back one prompt at a time. The next new prompt makes the undo permanent.
+   */
+  private async undoRedo(kind: "undo" | "redo"): Promise<void> {
+    const client = this.client;
+    const sessionID = this.state.activeSessionID;
+    if (!client || !sessionID) return;
+    const prompts = this.state.messages.filter((item) => item.role === "user" && item.id.startsWith("msg_"));
+    const at = this.state.revertMessageID ? prompts.findIndex((item) => item.id === this.state.revertMessageID) : prompts.length;
+    if (kind === "undo") {
+      const target = prompts[at - 1];
+      if (!target) return void vscode.window.showInformationMessage("OpenCode: nothing to undo.");
+      await client.session.revert.stage({ sessionID, messageID: target.id });
+      this.state.revertMessageID = target.id;
+      this.broadcast(true);
+      if (target.text) this.insertText(target.text);
+      return;
+    }
+    if (!this.state.revertMessageID) return void vscode.window.showInformationMessage("OpenCode: nothing to redo.");
+    const next = prompts[at + 1];
+    if (next) await client.session.revert.stage({ sessionID, messageID: next.id });
+    else await client.session.revert.clear({ sessionID });
+    this.state.revertMessageID = next?.id;
+    this.broadcast(true);
+  }
+
+  /** `/mcp`: lists the folder's MCP servers; picking one connects or disconnects it. */
+  private async showMcp(): Promise<void> {
+    const client = this.client;
+    const directory = this.directory;
+    if (!client || !directory) return;
+    const location = { directory };
+    let servers;
+    try {
+      servers = (await client.mcp.list({ location })).data;
+    } catch (error) {
+      void vscode.window.showErrorMessage(`OpenCode: could not list MCP servers: ${errorText(error)}`);
+      return;
+    }
+    if (!servers.length) {
+      void vscode.window.showInformationMessage("OpenCode: no MCP servers are configured for this folder.");
+      return;
+    }
+    const label = {
+      connected: "$(pass-filled) connected",
+      pending: "$(loading~spin) connecting",
+      disabled: "$(circle-slash) disabled",
+      failed: "$(error) failed",
+      needs_auth: "$(key) needs sign-in",
+    } as const;
+    type Item = vscode.QuickPickItem & { server: (typeof servers)[number] };
+    const items: Item[] = servers.map((server) => ({
+      label: server.title ? `${server.title}` : server.name,
+      description: label[server.status.status],
+      detail:
+        server.status.status === "connected"
+          ? "Pick to disconnect"
+          : server.status.status === "needs_auth"
+            ? `Sign in from a terminal: opencode mcp auth ${server.name}`
+            : `Pick to connect${"error" in server.status ? ` (${server.status.error})` : ""}`,
+      server,
+    }));
+    const connected = servers.filter((server) => server.status.status === "connected").length;
+    const picked = await vscode.window.showQuickPick(items, {
+      title: `MCP servers: ${connected} of ${servers.length} connected`,
+      placeHolder: "Pick a server to connect or disconnect it",
+      matchOnDescription: true,
+    });
+    if (!picked) return;
+    const { name, status } = picked.server;
+    if (status.status === "needs_auth") {
+      void vscode.window.showInformationMessage(`OpenCode: ${name} needs you to sign in. Run \`opencode mcp auth ${name}\` in a terminal, then try again.`);
+      return;
+    }
+    const disconnect = status.status === "connected";
+    try {
+      if (disconnect) await client.experimental.mcp.disconnect({ server: name, location });
+      else await client.experimental.mcp.connect({ server: name, location });
+      const after = (await client.mcp.list({ location })).data.find((server) => server.name === name)?.status;
+      void vscode.window.showInformationMessage(`OpenCode: ${name} is now ${after ? label[after.status].replace(/^\$\([^)]*\) /, "") : disconnect ? "disconnected" : "connecting"}.`);
+    } catch (error) {
+      void vscode.window.showErrorMessage(`OpenCode: could not ${disconnect ? "disconnect" : "connect"} ${name}: ${errorText(error)}`);
+    }
+  }
+
+  private fileCache?: { directory: string; at: number; files: string[] };
+
+  /** Answers the composer's `@` menu with project files matching the query. */
+  private async searchFiles(requestID: number, query: string): Promise<void> {
+    const directory = this.directory;
+    if (!directory) return;
+    // ponytail: whole file list cached 30s, re-listed after that; a file watcher if 30s staleness bites.
+    if (!this.fileCache || this.fileCache.directory !== directory || Date.now() - this.fileCache.at > 30_000) {
+      const uris = await vscode.workspace.findFiles(
+        new vscode.RelativePattern(directory, "**/*"),
+        "**/{node_modules,.git,dist,out,build,.venv,venv,__pycache__,.next,coverage}/**",
+        20000,
+      );
+      const files = uris.map((uri) => path.relative(directory, uri.fsPath).split(path.sep).join("/"));
+      this.fileCache = { directory, at: Date.now(), files };
+    }
+    if (this.webviewReady) this.post({ type: "fileResults", requestID, files: rankFiles(this.fileCache.files, query) });
+  }
+
   private async pickAttachments(): Promise<void> {
     const uris = await vscode.window.showOpenDialog({
       canSelectMany: true,
@@ -1548,6 +1940,7 @@ export class ChatController implements vscode.Disposable {
         client.skill.list({ location: { directory } }).catch(() => undefined),
       ]);
       this.commands = (commandsOut?.data ?? []).map((command) => ({ name: command.name, description: command.description }));
+      this.state.commands = this.commands;
       this.skills = (skillsOut?.data ?? []).map((skill) => ({ id: skill.id, name: skill.name, description: skill.description }));
     }
     type Item = vscode.QuickPickItem & { insert: string };

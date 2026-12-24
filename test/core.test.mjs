@@ -333,3 +333,33 @@ test("messageCopyText copies the user's words or the model's answer without reas
   };
   assert.equal(core.messageCopyText(answer), "First **bold**\n\nSecond");
 });
+
+test("findSuggestion opens the / menu at the start and the @ menu after a space", () => {
+  assert.deepEqual(core.findSuggestion("/rev", 4), { mode: "command", query: "rev", start: 0 });
+  assert.equal(core.findSuggestion("/review now", 11), undefined);
+  assert.equal(core.findSuggestion("see /rev", 8), undefined);
+  assert.deepEqual(core.findSuggestion("look at @src/vo", 15), { mode: "file", query: "src/vo", start: 8 });
+  assert.deepEqual(core.findSuggestion("@", 1), { mode: "file", query: "", start: 0 });
+  assert.equal(core.findSuggestion("mail me@x.com", 13), undefined);
+});
+
+test("filterCommands and rankFiles put the closest matches first", () => {
+  const commands = [{ name: "init" }, { name: "caveman-review" }, { name: "review" }, { name: "goal", description: "keep reviewing" }];
+  assert.deepEqual(core.filterCommands(commands, "rev").map((c) => c.name), ["review", "caveman-review", "goal"]);
+  const files = ["src/voice.ts", "test/voice.test.mjs", "README.md", "src/webview/index.tsx", "docs/overview.md"];
+  assert.deepEqual(core.rankFiles(files, "voice"), ["src/voice.ts", "test/voice.test.mjs"]);
+  assert.deepEqual(core.rankFiles(files, "swi"), ["src/webview/index.tsx"]);
+  assert.equal(core.rankFiles(files, "").length, 5);
+});
+
+test("parseBuiltin knows OpenCode's built-ins, their aliases and which take arguments", () => {
+  assert.deepEqual(core.parseBuiltin("/mcp"), { name: "mcps", args: "" });
+  assert.deepEqual(core.parseBuiltin("  /resume "), { name: "sessions", args: "" });
+  assert.deepEqual(core.parseBuiltin("/btw what does this do?"), { name: "btw", args: "what does this do?" });
+  assert.deepEqual(core.parseBuiltin("/rename Voice fix"), { name: "rename", args: "Voice fix" });
+  assert.equal(core.parseBuiltin("/undo everything please"), undefined);
+  assert.equal(core.parseBuiltin("/review"), undefined);
+  assert.equal(core.parseBuiltin("undo"), undefined);
+  assert.equal(core.filterCommands(core.BUILTIN_COMMANDS, "mcp")[0].name, "mcps");
+  assert.equal(core.filterCommands(core.BUILTIN_COMMANDS, "think")[0].name, "variants");
+});

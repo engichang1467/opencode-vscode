@@ -18,7 +18,7 @@ import type {
   UiToolPart,
   WebviewToHostMessage,
 } from "../protocol";
-import { filterModels, messageCopyText, splitSideThread } from "../core";
+import { BUILTIN_COMMANDS, filterCommands, filterModels, findSuggestion, messageCopyText, splitSideThread } from "../core";
 import "./style.css";
 
 type VoiceMessage = Extract<HostToWebviewMessage, { type: "voice" }>;
@@ -301,7 +301,7 @@ function CopyButton({ message }: { message: UiMessage }) {
 const MessageView = memo(function MessageView({ message }: { message: UiMessage }) {
   if (message.role === "user") {
     return (
-      <div class="message user">
+      <div class="message user" id={`msg-${message.id}`}>
         <CopyButton message={message} />
         <div class="user-text">{message.text}</div>
         {message.files && message.files.length > 0 && (
@@ -332,7 +332,7 @@ const MessageView = memo(function MessageView({ message }: { message: UiMessage 
   );
 
   return (
-    <div class="message assistant">
+    <div class="message assistant" id={`msg-${message.id}`}>
       <div class="assistant-head">
         <span class="assistant-label">OpenCode</span>
         {!message.pending && <CopyButton message={message} />}
@@ -884,6 +884,7 @@ function Composer({ state }: { state: ChatState }) {
         node.focus();
         const position = start === null || end === null ? node.value.length : start + text.length;
         node.setSelectionRange(position, position);
+        setCaret(position);
       });
     };
     window.addEventListener("opencode-insert", onInsert);
@@ -954,6 +955,71 @@ function Composer({ state }: { state: ChatState }) {
     setDraft("");
   };
 
+  // ---- `/` command and `@` file menus ----
+  const [caret, setCaret] = useState(0);
+  const [menuIndex, setMenuIndex] = useState(0);
+  const [dismissed, setDismissed] = useState<string | undefined>();
+  const [files, setFiles] = useState<string[]>([]);
+  const fileRequest = useRef(0);
+  const found = findSuggestion(draft, caret);
+  const menuKey = found ? `${found.mode}:${found.start}` : undefined;
+  const suggestion = found && menuKey !== dismissed ? found : undefined;
+  const commandItems = suggestion?.mode === "command" ? filterCommands([...BUILTIN_COMMANDS, ...state.commands], suggestion.query).slice(0, 50) : [];
+  const menuItems: Array<{ label: string; detail?: string; value: string }> =
+    suggestion?.mode === "command"
+      ? commandItems.map((command) => ({
+          label: `/${command.name}`,
+          detail: `${command.aliases?.length ? `${command.aliases.map((alias) => `/${alias}`).join(" ")} · ` : ""}${command.description ?? ""}`,
+          value: command.name,
+        }))
+      : suggestion?.mode === "file"
+        ? files.map((file) => ({ label: file.slice(file.lastIndexOf("/") + 1), detail: file, value: file }))
+        : [];
+  const activeIndex = Math.min(menuIndex, Math.max(0, menuItems.length - 1));
+  const fileQuery = suggestion?.mode === "file" ? suggestion.query : undefined;
+
+  useEffect(() => setMenuIndex(0), [suggestion?.mode, suggestion?.query]);
+  useEffect(() => {
+    if (fileQuery === undefined) return;
+    const requestID = ++fileRequest.current;
+    const timer = setTimeout(() => post({ type: "searchFiles", requestID, query: fileQuery }), 80);
+    return () => clearTimeout(timer);
+  }, [fileQuery]);
+  useEffect(() => {
+    const onFiles = (event: Event) => {
+      const detail = (event as CustomEvent<{ requestID: number; files: string[] }>).detail;
+      if (detail.requestID === fileRequest.current) setFiles(detail.files);
+    };
+    window.addEventListener("opencode-files", onFiles);
+    return () => window.removeEventListener("opencode-files", onFiles);
+  }, []);
+
+  const syncCaret = () => setCaret(textareaRef.current?.selectionStart ?? 0);
+  const accept = (index: number) => {
+    const item = menuItems[index];
+    if (!suggestion || !item) return;
+    const builtin = suggestion.mode === "command" ? BUILTIN_COMMANDS.find((command) => command.name === item.value) : undefined;
+    if (builtin && !builtin.arguments) {
+      // Built-ins run right away instead of being sent to the model.
+      post({ type: "runBuiltin", name: item.value });
+      setDraft(draft.slice(caret).trimStart());
+      setCaret(0);
+      return;
+    }
+    const insert = suggestion.mode === "command" ? `/${item.value} ` : `@${item.value} `;
+    if (suggestion.mode === "file") post({ type: "mentionFile", path: item.value });
+    const next = draft.slice(0, suggestion.start) + insert + draft.slice(caret);
+    const position = suggestion.start + insert.length;
+    setDraft(next);
+    setCaret(position);
+    requestAnimationFrame(() => {
+      const node = textareaRef.current;
+      if (!node) return;
+      node.focus();
+      node.setSelectionRange(position, position);
+    });
+  };
+
   return (
     <div class="composer">
       <div class="controls-row">
@@ -999,14 +1065,83 @@ function Composer({ state }: { state: ChatState }) {
             : "Waiting for OpenCode to connect…"
         }
         aria-label="Message OpenCode"
-        onChange={(event) => setDraft(event.currentTarget.value)}
+        aria-autocomplete="list"
+        aria-expanded={!!suggestion}
+        onChange={(event) => {
+          setDraft(event.currentTarget.value);
+          setCaret(event.currentTarget.selectionStart ?? 0);
+        }}
+        onClick={syncCaret}
+        onKeyUp={(event) => {
+          if (event.key.startsWith("Arrow") && !suggestion) syncCaret();
+          else if (event.key === "Home" || event.key === "End") syncCaret();
+        }}
         onKeyDown={(event) => {
-          if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+          if (event.isComposing) return;
+          if (suggestion) {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              if (!menuItems.length) return;
+              event.preventDefault();
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              setMenuIndex((activeIndex + step + menuItems.length) % menuItems.length);
+              return;
+            }
+            if ((event.key === "Enter" && !event.shiftKey) || event.key === "Tab") {
+              if (menuItems.length) {
+                event.preventDefault();
+                accept(activeIndex);
+                return;
+              }
+              if (event.key === "Tab") return;
+            }
+            if (event.key === "Escape") {
+              event.preventDefault();
+              setDismissed(menuKey);
+              return;
+            }
+          }
+          if (event.key === "Escape" && state.busy) {
+            event.preventDefault();
+            post({ type: "stop" });
+            return;
+          }
+          if (event.key === "Enter" && !event.shiftKey) {
             event.preventDefault();
             send();
           }
         }}
       />
+      {suggestion && (
+        <div class="suggest-popover" role="listbox" aria-label={suggestion.mode === "command" ? "Commands" : "Files"}>
+          <div class="suggest-title">{suggestion.mode === "command" ? "Commands" : "Add a file as context"}</div>
+          {menuItems.length === 0 && (
+            <div class="model-empty">
+              {suggestion.mode === "command" ? `No commands match “${suggestion.query}”.` : suggestion.query ? `No files match “${suggestion.query}”.` : "Searching files…"}
+            </div>
+          )}
+          <div class="model-list">
+            {menuItems.map((item, index) => (
+              <div
+                key={item.value}
+                role="option"
+                aria-selected={index === activeIndex}
+                class={`suggest-option${index === activeIndex ? " active" : ""}`}
+                ref={(node) => {
+                  if (node && index === activeIndex) node.scrollIntoView({ block: "nearest" });
+                }}
+                onMouseEnter={() => setMenuIndex(index)}
+                onMouseDown={(event) => {
+                  event.preventDefault();
+                  accept(index);
+                }}
+              >
+                <span class="suggest-label">{item.label}</span>
+                {item.detail && <span class="suggest-detail">{item.detail}</span>}
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
       <div class="composer-footer">
         <div class="left">
           <button
@@ -1029,7 +1164,9 @@ function Composer({ state }: { state: ChatState }) {
           >
             {voiceLabel}
           </button>
-          <span class="hint">Enter to send · Shift+Enter for newline</span>
+          <span class="hint" title="/ for commands · @ to add a file as context · Shift+Enter for a new line · Esc to stop a reply">
+            {state.busy ? "Esc to stop" : "/ for commands · @ for context · Shift+Enter for newline"}
+          </span>
         </div>
         <div class="right">
           {state.busy && (
@@ -1084,6 +1221,10 @@ function App() {
         setState(message.state);
       } else if (message.type === "voice") {
         window.dispatchEvent(new CustomEvent("opencode-voice", { detail: message }));
+      } else if (message.type === "scrollTo") {
+        document.getElementById(`msg-${message.messageID}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
+      } else if (message.type === "fileResults") {
+        window.dispatchEvent(new CustomEvent("opencode-files", { detail: message }));
       } else if (message.type === "insertText" && typeof message.text === "string") {
         window.dispatchEvent(new CustomEvent("opencode-insert", { detail: message.text }));
       }
@@ -1120,7 +1261,10 @@ function App() {
 
   const connection = state.connection;
   const sideThread = state.sessions.find((tab) => tab.id === state.activeSessionID)?.sideThread;
-  const thread = splitSideThread(state.messages, sideThread);
+  const revertAt = state.revertMessageID ? state.messages.findIndex((message) => message.id === state.revertMessageID) : -1;
+  const shownMessages = revertAt >= 0 ? state.messages.slice(0, revertAt) : state.messages;
+  const undone = revertAt >= 0 ? state.messages.length - revertAt : 0;
+  const thread = splitSideThread(shownMessages, sideThread);
   const parentTitle = sideThread
     ? state.sessions.find((tab) => tab.id === sideThread.parentID)?.title ||
       state.recentSessions.find((item) => item.id === sideThread.parentID)?.title ||
@@ -1294,6 +1438,15 @@ function App() {
           {thread.own.map((message) => (
             <MessageView key={message.id} message={message} />
           ))}
+          {undone > 0 && (
+            <div class="system-note undo-note">
+              {undone} message{undone === 1 ? "" : "s"} undone. Your next message replaces them, or{" "}
+              <button class="btn link" onClick={() => post({ type: "runBuiltin", name: "redo" })}>
+                redo
+              </button>
+              .
+            </div>
+          )}
           {state.busy && (
             <div class="working">
               <span class="tool-status running" aria-hidden="true" />

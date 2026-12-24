@@ -946,6 +946,7 @@ button.chip:hover {
 /* ---- Composer -------------------------------------------------------------- */
 
 .composer {
+  position: relative;
   flex: none;
   border-top: 1px solid var(--vscode-panel-border, rgba(128, 128, 128, 0.25));
   background: var(--vscode-sideBar-background);
@@ -1210,4 +1211,54 @@ button.chip:hover {
 
 .mic-icon {
   display: block;
+}
+
+/* ---- `/` and `@` menus above the composer ---- */
+
+.suggest-popover {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: calc(100% - 4px);
+  z-index: 20;
+  padding: 4px;
+  border-radius: 6px;
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, rgba(128, 128, 128, 0.4)));
+  background: var(--vscode-quickInput-background, var(--vscode-dropdown-background));
+  color: var(--vscode-quickInput-foreground, var(--vscode-foreground));
+  box-shadow: 0 4px 16px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.35));
+}
+
+.suggest-title {
+  padding: 2px 8px 4px;
+  font-size: 0.85em;
+  color: var(--vscode-descriptionForeground);
+}
+
+.suggest-option {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.suggest-option.active {
+  background: var(--vscode-quickInputList-focusBackground, var(--vscode-list-activeSelectionBackground));
+  color: var(--vscode-quickInputList-focusForeground, var(--vscode-list-activeSelectionForeground));
+}
+
+.suggest-label {
+  flex: none;
+}
+
+.suggest-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 0.9em;
+  opacity: 0.7;
 }

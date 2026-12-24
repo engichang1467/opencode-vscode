@@ -3,6 +3,7 @@ import type {
   FormFieldCard,
   FormFieldOption,
   FormWhenCard,
+  CommandChoice,
   ModelChoice,
   SideThread,
   UiMessage,
@@ -586,4 +587,112 @@ export function messageCopyText(message: UiMessage): string {
     .filter((part) => part.kind === "text" && part.text.trim())
     .map((part) => (part as { text: string }).text.trim())
     .join("\n\n");
+}
+
+// ---- Composer menus (`/` commands, `@` files) ------------------------------------------
+
+export type Suggestion = { mode: "command" | "file"; query: string; start: number };
+
+/** The menu the caret is in: `/name` at the very start, or `@path` after a space or at the start. */
+export function findSuggestion(text: string, caret: number): Suggestion | undefined {
+  const before = text.slice(0, caret);
+  const slash = /^\/(\S*)$/.exec(before);
+  if (slash) return { mode: "command", query: slash[1], start: 0 };
+  const at = /(?:^|\s)@(\S*)$/.exec(before);
+  if (at) return { mode: "file", query: at[1], start: caret - at[1].length - 1 };
+  return undefined;
+}
+
+/**
+ * OpenCode's own slash commands (the terminal app's built-ins). The server doesn't list them, so
+ * the extension runs them itself. Skipped, as they only make sense in a terminal: /cd (the folder
+ * is the VS Code workspace), /editor, /exit, /find, /highlights, /pair, /worktrees.
+ */
+export const BUILTIN_COMMANDS: CommandChoice[] = [
+  { name: "agents", description: "Switch agent" },
+  { name: "btw", description: "Ask a side question: one-shot answer, not added to the chat", arguments: true },
+  { name: "clear", description: "Clear session (start a new chat)" },
+  { name: "compact", description: "Compact session: summarise it to free up context" },
+  { name: "connect", aliases: ["login", "auth"], description: "Connect an integration (opens a terminal)" },
+  { name: "copy", description: "Copy last assistant message" },
+  { name: "debug", description: "View debug info (extension logs)" },
+  { name: "diff", description: "Open diff viewer" },
+  { name: "export", description: "Export session transcript as Markdown" },
+  { name: "fork", description: "Fork session into a side thread" },
+  { name: "help", description: "List every command" },
+  { name: "mcps", aliases: ["mcp"], description: "MCP servers: see status, pick one to connect or disconnect" },
+  { name: "models", description: "Switch model" },
+  { name: "new", description: "New session" },
+  { name: "open", aliases: ["projects", "project"], description: "Open a session" },
+  { name: "plugins", description: "List plugins" },
+  { name: "redo", description: "Redo what /undo removed" },
+  { name: "reload", description: "Reload configuration (reconnect)" },
+  { name: "rename", description: "Rename session", arguments: true },
+  { name: "restart", description: "Restart the connection to OpenCode" },
+  { name: "sessions", aliases: ["resume", "continue"], description: "Switch session" },
+  { name: "settings", description: "Open the extension's settings" },
+  { name: "skills", description: "Pick a skill to use" },
+  { name: "stats", description: "Usage statistics" },
+  { name: "status", description: "View status" },
+  { name: "terminal", description: "New terminal in this folder" },
+  { name: "themes", description: "Switch theme (VS Code color theme)" },
+  { name: "timeline", description: "Jump to message" },
+  { name: "undo", description: "Undo previous message" },
+  { name: "update", description: "Update OpenCode (opens a terminal)" },
+  { name: "usage", description: "View usage" },
+  { name: "variants", aliases: ["thinking", "effort"], description: "Switch model variant" },
+];
+
+/** The built-in a message runs (by name or alias), with anything typed after it. */
+export function parseBuiltin(text: string): { name: string; args: string } | undefined {
+  const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  if (!match) return undefined;
+  const command = BUILTIN_COMMANDS.find((item) => item.name === match[1] || item.aliases?.includes(match[1]));
+  if (!command) return undefined;
+  const args = (match[2] ?? "").trim();
+  if (args && !command.arguments) return undefined;
+  return { name: command.name, args };
+}
+
+/** Commands whose name starts with the query first, then ones that contain it in the name or description. */
+export function filterCommands(commands: CommandChoice[], query: string): CommandChoice[] {
+  const q = query.toLowerCase();
+  const rank = (command: CommandChoice) => {
+    const name = command.name.toLowerCase();
+    if (name.startsWith(q)) return 0;
+    if (command.aliases?.some((alias) => alias.startsWith(q))) return 0;
+    if (name.includes(q)) return 1;
+    if ((command.description ?? "").toLowerCase().includes(q)) return 2;
+    return -1;
+  };
+  return commands
+    .map((command) => ({ command, score: rank(command) }))
+    .filter((item) => item.score >= 0)
+    .sort((a, b) => a.score - b.score)
+    .map((item) => item.command);
+}
+
+/**
+ * Ranks workspace-relative paths for an `@` query: file name starting with it, file name containing
+ * it, path containing it, then letters in order anywhere. Shorter paths win ties.
+ */
+export function rankFiles(files: string[], query: string, limit = 20): string[] {
+  const q = query.toLowerCase();
+  const score = (file: string): number => {
+    if (!q) return 0;
+    const lower = file.toLowerCase();
+    const base = lower.slice(lower.lastIndexOf("/") + 1);
+    if (base.startsWith(q)) return 0;
+    if (base.includes(q)) return 1;
+    if (lower.includes(q)) return 2;
+    let at = 0;
+    for (const char of lower) if (char === q[at] && ++at === q.length) return 3;
+    return -1;
+  };
+  return files
+    .map((file) => ({ file, score: score(file) }))
+    .filter((item) => item.score >= 0)
+    .sort((a, b) => a.score - b.score || a.file.length - b.file.length || a.file.localeCompare(b.file))
+    .slice(0, limit)
+    .map((item) => item.file);
 }

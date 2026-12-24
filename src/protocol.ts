@@ -120,6 +120,8 @@ export type FormCard = {
 
 export type FormValue = string | number | boolean | string[];
 
+export type CommandChoice = { name: string; description?: string; aliases?: string[]; arguments?: boolean };
+
 export type ChatState = {
   connection: {
     status: ConnectionStatus;
@@ -143,6 +145,10 @@ export type ChatState = {
   /** The file the user is on and the lines they highlighted, sent with each prompt while enabled. */
   editorContext?: { label: string; file: string; selectedLines?: number };
   editorContextEnabled: boolean;
+  /** OpenCode slash commands for this folder, for the `/` menu. */
+  commands: CommandChoice[];
+  /** Set by /undo: this message and everything after it are hidden until /redo or the next prompt. */
+  revertMessageID?: string;
   statusText?: string;
   error?: string;
 };
@@ -150,6 +156,8 @@ export type ChatState = {
 export type HostToWebviewMessage =
   | { type: "state"; state: ChatState }
   | { type: "insertText"; text: string }
+  | { type: "fileResults"; requestID: number; files: string[] }
+  | { type: "scrollTo"; messageID: string }
   | { type: "notify"; level: "info" | "error"; message: string }
   | { type: "voice"; phase: "idle" | "starting" | "recording" | "stopping"; text: string; elapsed: number; error?: string };
 
@@ -160,6 +168,9 @@ export type WebviewToHostMessage =
   | { type: "closeTab"; sessionID: string }
   | { type: "openSideThread" }
   | { type: "copyText"; text: string }
+  | { type: "searchFiles"; requestID: number; query: string }
+  | { type: "mentionFile"; path: string }
+  | { type: "runBuiltin"; name: string; args?: string }
   | { type: "deleteSession"; sessionID: string }
   | { type: "refreshSessions" }
   | { type: "searchSessions"; query: string }
@@ -192,5 +203,6 @@ export function initialState(directory: string | undefined): ChatState {
     forms: [],
     attachments: [],
     editorContextEnabled: true,
+    commands: [],
   };
 }
