@@ -122,9 +122,11 @@ export function mapServerMessage(raw: unknown): UiMessage | undefined {
       const message: UiMessage = {
         id,
         role: "user",
-        text: typeof raw.text === "string" ? raw.text : "",
+        text: stripEditorContext(typeof raw.text === "string" ? raw.text : ""),
         time,
       };
+      const context = typeof raw.text === "string" ? editorContextLabelFromText(raw.text) : undefined;
+      if (context) files.push(context);
       if (files.length) message.files = files;
       return message;
     }
@@ -484,4 +486,56 @@ export function patchToBeforeAfter(patch: string): { before: string; after: stri
   if (!sawHunk) return { before: "", after: patch };
   const join = (lines: string[]) => (lines.length ? `${lines.join("\n")}\n` : "");
   return { before: join(before), after: join(after) };
+}
+
+// ---- Editor context ------------------------------------------------------------------
+
+export type EditorContext = {
+  /** Workspace-relative path, forward slashes. */
+  file: string;
+  languageId: string;
+  startLine?: number;
+  endLine?: number;
+  selectedText?: string;
+};
+
+const EDITOR_CONTEXT_MAX_CHARS = 20000;
+
+/** Short label for the composer chip and the sent message: `src/a.ts` or `src/a.ts:3-9`. */
+export function editorContextLabel(context: EditorContext): string {
+  if (context.startLine === undefined) return context.file;
+  const end = context.endLine ?? context.startLine;
+  return end === context.startLine ? `${context.file}:${context.startLine}` : `${context.file}:${context.startLine}-${end}`;
+}
+
+/** The block appended to a prompt so the agent knows which file the user is on and what they highlighted. */
+export function formatEditorContext(context: EditorContext): string {
+  const lines = ["<ide_context>", `The user is viewing ${context.file} in VS Code.`];
+  if (context.selectedText && context.startLine !== undefined) {
+    let text = context.selectedText;
+    let note = "";
+    if (text.length > EDITOR_CONTEXT_MAX_CHARS) {
+      text = text.slice(0, EDITOR_CONTEXT_MAX_CHARS);
+      note = `\n(selection truncated to ${EDITOR_CONTEXT_MAX_CHARS} characters)`;
+    }
+    const range = context.endLine && context.endLine !== context.startLine ? `lines ${context.startLine}-${context.endLine}` : `line ${context.startLine}`;
+    lines.push(`They selected ${range}:`, "```" + context.languageId, text, "```" + note);
+  }
+  lines.push("</ide_context>");
+  return lines.join("\n");
+}
+
+/** Recovers the chip label from a sent prompt, so reloaded history shows the same chip. */
+export function editorContextLabelFromText(text: string): string | undefined {
+  const block = /<ide_context>([\s\S]*?)<\/ide_context>\s*$/.exec(text)?.[1];
+  const file = block && /The user is viewing (.+) in VS Code\./.exec(block)?.[1];
+  if (!file) return undefined;
+  const range = /They selected lines? (\d+)(?:-(\d+))?:/.exec(block);
+  if (!range) return file;
+  const startLine = Number(range[1]);
+  return editorContextLabel({ file, languageId: "", startLine, endLine: range[2] ? Number(range[2]) : startLine });
+}
+
+export function stripEditorContext(text: string): string {
+  return text.replace(/\s*<ide_context>[\s\S]*?<\/ide_context>\s*$/, "");
 }

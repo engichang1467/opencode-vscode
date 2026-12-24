@@ -802,8 +802,22 @@ function Composer({ state }: { state: ChatState }) {
       <div class="controls-row">
         <ModelPicker models={state.models} selected={state.selectedModel} />
       </div>
-      {state.attachments.length > 0 && (
+      {(state.attachments.length > 0 || state.editorContext) && (
         <div class="attachments">
+          {state.editorContext && (
+            <button
+              class={`chip editor-context${state.editorContextEnabled ? "" : " off"}`}
+              title={
+                state.editorContextEnabled
+                  ? `Sent with your message: you are on ${state.editorContext.file}${state.editorContext.selectedLines ? ` with ${state.editorContext.selectedLines} line(s) selected` : ""}. Click to leave it out.`
+                  : "Not sent. Click to include the current file and selection."
+              }
+              aria-pressed={state.editorContextEnabled}
+              onClick={() => post({ type: "toggleEditorContext" })}
+            >
+              {state.editorContext.selectedLines ? "⌶" : "◫"} {state.editorContext.label}
+            </button>
+          )}
           {state.attachments.map((attachment) => (
             <span class="chip" key={attachment.path} title={attachment.path}>
               {attachment.name}

@@ -135,6 +135,9 @@ export type ChatState = {
   permissions: PermissionCard[];
   forms: FormCard[];
   attachments: Attachment[];
+  /** The file the user is on and the lines they highlighted, sent with each prompt while enabled. */
+  editorContext?: { label: string; file: string; selectedLines?: number };
+  editorContextEnabled: boolean;
   statusText?: string;
   error?: string;
 };
@@ -165,7 +168,8 @@ export type WebviewToHostMessage =
   | { type: "openDiff"; messageID?: string }
   | { type: "openLink"; url: string }
   | { type: "reconnect" }
-  | { type: "voiceToggle" };
+  | { type: "voiceToggle" }
+  | { type: "toggleEditorContext" };
 
 export function initialState(directory: string | undefined): ChatState {
   return {
@@ -179,5 +183,6 @@ export function initialState(directory: string | undefined): ChatState {
     permissions: [],
     forms: [],
     attachments: [],
+    editorContextEnabled: true,
   };
 }

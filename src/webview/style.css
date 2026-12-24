@@ -927,6 +927,16 @@ button.chip:hover {
   max-width: 100%;
 }
 
+.chip.editor-context {
+  color: inherit;
+  cursor: pointer;
+}
+
+.chip.editor-context.off {
+  opacity: 0.5;
+  text-decoration: line-through;
+}
+
 .composer textarea {
   width: 100%;
   min-height: 62px;

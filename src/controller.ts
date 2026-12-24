@@ -6,7 +6,10 @@ import type { OpenCodeClient, SessionInfo } from "@opencode/client";
 import {
   applySessionEvent,
   buildFormCards,
+  editorContextLabel,
   errorText,
+  formatEditorContext,
+  type EditorContext,
   mapServerMessage,
   patchToBeforeAfter,
   truncateTitle,
@@ -129,6 +132,8 @@ export class ChatController implements vscode.Disposable {
     },
   );
   private readyWaiters: Array<() => void> = [];
+  private contextEditor?: vscode.TextEditor;
+  private readonly editorSubscriptions: vscode.Disposable[] = [];
 
   private streamAbort?: AbortController;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
@@ -159,6 +164,7 @@ export class ChatController implements vscode.Disposable {
     const folder = vscode.workspace.workspaceFolders?.find((item) => item.uri.scheme === "file");
     this.directory = folder?.uri.fsPath;
     this.state = initialState(this.directory);
+    this.trackEditor();
     if (!this.directory) {
       this.state.connection.status = "error";
       this.state.connection.error = "Open a folder to use OpenCode Chat.";
@@ -284,6 +290,10 @@ export class ChatController implements vscode.Disposable {
         return;
       case "voiceToggle":
         this.voice.toggle();
+        return;
+      case "toggleEditorContext":
+        this.state.editorContextEnabled = !this.state.editorContextEnabled;
+        this.broadcast(true);
         return;
       default:
         return;
@@ -1077,6 +1087,9 @@ export class ChatController implements vscode.Disposable {
       name: attachment.name,
     }));
     const attachmentNames = this.state.attachments.map((attachment) => attachment.name);
+    const editorContext = this.state.editorContextEnabled ? this.currentEditorContext() : undefined;
+    const promptText = editorContext ? `${text}\n\n${formatEditorContext(editorContext)}` : text;
+    const shownFiles = editorContext ? [...attachmentNames, editorContextLabel(editorContext)] : attachmentNames;
     const selectedModel = this.state.selectedModel;
     const selectedAgent = this.state.selectedAgent;
     this.sending = true;
@@ -1143,7 +1156,7 @@ export class ChatController implements vscode.Disposable {
         this.broadcast();
         const response = await client.session.prompt({
           sessionID,
-          text,
+          text: promptText,
           files: outgoingFiles.length ? outgoingFiles : undefined,
         });
         if (this.state.activeSessionID === sessionID && !this.state.messages.some((item) => item.id === response.id)) {
@@ -1153,7 +1166,7 @@ export class ChatController implements vscode.Disposable {
               id: response.id,
               role: "user",
               text,
-              files: attachmentNames.length ? attachmentNames : undefined,
+              files: shownFiles.length ? shownFiles : undefined,
               time: response.time?.created,
             },
           ];
@@ -1288,6 +1301,59 @@ export class ChatController implements vscode.Disposable {
       else this.state.error = errorText(error);
     }
     this.broadcast(true);
+  }
+
+  // ---- Editor context (active file + selection) ----------------------------------
+
+  private trackEditor(): void {
+    this.updateEditorContext(vscode.window.activeTextEditor);
+    this.editorSubscriptions.push(
+      vscode.window.onDidChangeActiveTextEditor((editor) => {
+        // Focusing a webview or panel clears the active editor; keep the last file while it is still on screen.
+        if (!editor && vscode.window.visibleTextEditors.length) return;
+        this.updateEditorContext(editor);
+      }),
+      vscode.window.onDidChangeTextEditorSelection((event) => {
+        if (event.textEditor === vscode.window.activeTextEditor) this.updateEditorContext(event.textEditor);
+      }),
+    );
+  }
+
+  private updateEditorContext(editor: vscode.TextEditor | undefined): void {
+    // Output panels, git views and other virtual documents are not files the agent can open.
+    if (editor && editor.document.uri.scheme !== "file") return;
+    this.contextEditor = editor;
+    const context = this.currentEditorContext();
+    const next = context
+      ? {
+          label: editorContextLabel(context),
+          file: context.file,
+          selectedLines: context.startLine !== undefined ? (context.endLine ?? context.startLine) - context.startLine + 1 : undefined,
+        }
+      : undefined;
+    if (next?.label === this.state.editorContext?.label) return;
+    this.state.editorContext = next;
+    this.broadcast();
+  }
+
+  /** Reads the selection fresh at send time so the agent gets the exact highlighted text. */
+  private currentEditorContext(): EditorContext | undefined {
+    const editor = this.contextEditor;
+    if (!editor || editor.document.isClosed) return undefined;
+    const context: EditorContext = {
+      file: vscode.workspace.asRelativePath(editor.document.uri, false),
+      languageId: editor.document.languageId,
+    };
+    const selection = editor.selection;
+    const selectedText = selection.isEmpty ? "" : editor.document.getText(selection);
+    if (selectedText.trim()) {
+      context.startLine = selection.start.line + 1;
+      // A selection ending at column 0 of the next line does not include that line.
+      const endLine = selection.end.character === 0 && selection.end.line > selection.start.line ? selection.end.line : selection.end.line + 1;
+      context.endLine = endLine;
+      context.selectedText = selectedText;
+    }
+    return context;
   }
 
   // ---- Attachments, files, diffs, palette ---------------------------------------
@@ -1469,6 +1535,7 @@ export class ChatController implements vscode.Disposable {
     if (this.disposed) return;
     this.disposed = true;
     this.voice.dispose();
+    for (const subscription of this.editorSubscriptions) subscription.dispose();
     this.generation++;
     this.stopEvents();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);

@@ -8,6 +8,7 @@ Native VS Code chat client for the [OpenCode](https://opencode.ai) CLI, built on
 - Session tabs persisted per workspace, plus a recent-sessions history panel.
 - Model, variant, and agent pickers driven by the local OpenCode service.
 - Interactive permission requests (allow once, always allow, reject) and structured form prompts.
+- Editor context: the file you are on, and any lines you highlight, are sent with each prompt (shown as a chip above the composer; click it to leave them out).
 - Attachments via file picker or editor context menu commands (explain, refactor, generate tests).
 - File change viewer using VS Code's native diff editor.
 - Local voice input: the **Mic** button (or `Cmd+Alt+V`) streams speech into the composer through a local whisper.cpp `whisper-stream` helper, the same one the OpenCode desktop voice plugin uses. Nothing leaves the machine.

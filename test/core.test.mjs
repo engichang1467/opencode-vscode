@@ -268,3 +268,28 @@ test("errorText extracts messages from structured errors", () => {
   assert.equal(core.errorText({ data: { message: "nested" } }), "nested");
   assert.equal(core.errorText(undefined), "");
 });
+
+test("editor context: label, prompt block, and stripping it back out of history", () => {
+  const file = { file: "src/a.ts", languageId: "typescript" };
+  assert.equal(core.editorContextLabel(file), "src/a.ts");
+  assert.equal(core.editorContextLabel({ ...file, startLine: 3, endLine: 3 }), "src/a.ts:3");
+  const selected = { ...file, startLine: 3, endLine: 9, selectedText: "const x = 1;" };
+  assert.equal(core.editorContextLabel(selected), "src/a.ts:3-9");
+
+  const block = core.formatEditorContext(selected);
+  assert.match(block, /viewing src\/a\.ts/);
+  assert.match(block, /selected lines 3-9:\n```typescript\nconst x = 1;\n```/);
+  assert.doesNotMatch(core.formatEditorContext(file), /selected/);
+
+  const sent = `fix this\n\n${block}`;
+  assert.equal(core.stripEditorContext(sent), "fix this");
+  const mapped = core.mapServerMessage({ id: "m1", type: "user", text: sent });
+  assert.equal(mapped.text, "fix this");
+  assert.deepEqual(mapped.files, ["src/a.ts:3-9"]);
+  assert.equal(core.editorContextLabelFromText(`hi\n\n${core.formatEditorContext(file)}`), "src/a.ts");
+  assert.equal(core.editorContextLabelFromText(`hi\n\n${core.formatEditorContext({ ...file, startLine: 4, endLine: 4, selectedText: "y" })}`), "src/a.ts:4");
+  assert.equal(core.stripEditorContext("no context here"), "no context here");
+
+  const huge = core.formatEditorContext({ ...selected, selectedText: "x".repeat(25000) });
+  assert.match(huge, /truncated to 20000 characters/);
+});
