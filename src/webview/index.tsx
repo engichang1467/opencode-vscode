@@ -20,6 +20,7 @@ import type {
 } from "../protocol";
 import "./style.css";
 
+type VoiceMessage = Extract<HostToWebviewMessage, { type: "voice" }>;
 type VsCodeApi = { postMessage(message: WebviewToHostMessage): void };
 declare function acquireVsCodeApi(): VsCodeApi;
 
@@ -737,6 +738,58 @@ function Composer({ state }: { state: ChatState }) {
     return () => window.removeEventListener("opencode-insert", onInsert);
   }, []);
 
+  // Voice input: the host streams the whole transcript so far; we keep it in one span of the
+  // draft and replace that span on every update. If the user edits the span, we stop touching it.
+  const [voice, setVoice] = useState<{ phase: VoiceMessage["phase"]; elapsed: number }>({ phase: "idle", elapsed: 0 });
+  const voiceSpan = useRef<{ start: number; inserted: string; frozen: boolean } | null>(null);
+  useEffect(() => {
+    const onVoice = (event: Event) => {
+      const update = (event as CustomEvent<VoiceMessage>).detail;
+      setVoice({ phase: update.phase, elapsed: update.elapsed });
+      if (update.phase === "starting") {
+        const node = textareaRef.current;
+        voiceSpan.current = { start: node?.selectionEnd ?? node?.value.length ?? 0, inserted: "", frozen: false };
+        return;
+      }
+      const span = voiceSpan.current;
+      if (span && !span.frozen && update.text) {
+        setDraft((previous) => {
+          if (previous.slice(span.start, span.start + span.inserted.length) !== span.inserted) {
+            span.frozen = true;
+            return previous;
+          }
+          const before = previous.slice(0, span.start);
+          const separator = before && !/\s$/.test(before) ? " " : "";
+          const next = separator + update.text;
+          const result = before + next + previous.slice(span.start + span.inserted.length);
+          span.inserted = next;
+          return result;
+        });
+      }
+      if (update.phase === "idle" && span) {
+        voiceSpan.current = null;
+        requestAnimationFrame(() => {
+          const node = textareaRef.current;
+          if (!node) return;
+          node.focus();
+          const position = span.start + span.inserted.length;
+          node.setSelectionRange(position, position);
+        });
+      }
+    };
+    window.addEventListener("opencode-voice", onVoice);
+    return () => window.removeEventListener("opencode-voice", onVoice);
+  }, []);
+  const voiceActive = voice.phase === "starting" || voice.phase === "recording";
+  const voiceLabel =
+    voice.phase === "recording"
+      ? `● Stop ${Math.floor(voice.elapsed / 60)}:${String(voice.elapsed % 60).padStart(2, "0")}`
+      : voice.phase === "starting"
+        ? "● Starting…"
+        : voice.phase === "stopping"
+          ? "Transcribing…"
+          : "Mic";
+
   const send = () => {
     const text = draft.trim();
     if (!text) return;
@@ -788,6 +841,16 @@ function Composer({ state }: { state: ChatState }) {
           <button class="btn secondary" title="Attach files" onClick={() => post({ type: "pickAttachments" })}>
             Attach
           </button>
+          <button
+            class={`btn ${voiceActive ? "danger" : "secondary"}`}
+            title={voiceActive ? "Stop recording" : "Voice input (Cmd+Alt+V)"}
+            aria-label={voiceActive ? "Stop voice recording" : "Start voice recording"}
+            aria-pressed={voiceActive}
+            disabled={voice.phase === "stopping"}
+            onClick={() => post({ type: "voiceToggle" })}
+          >
+            {voiceLabel}
+          </button>
           <span class="hint">Enter to send · Shift+Enter for newline</span>
         </div>
         <div class="right">
@@ -837,6 +900,8 @@ function App() {
       if (!message || typeof message !== "object") return;
       if (message.type === "state") {
         setState(message.state);
+      } else if (message.type === "voice") {
+        window.dispatchEvent(new CustomEvent("opencode-voice", { detail: message }));
       } else if (message.type === "insertText" && typeof message.text === "string") {
         window.dispatchEvent(new CustomEvent("opencode-insert", { detail: message.text }));
       }

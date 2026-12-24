@@ -92,6 +92,11 @@
       {
         "command": "opencodeChat.pickCommand",
         "title": "OpenCode: Insert Command or Skill"
+      },
+      {
+        "command": "opencodeChat.voiceToggle",
+        "title": "OpenCode: Start/Stop Voice Input",
+        "icon": "$(mic)"
       }
     ],
     "menus": {
@@ -151,6 +156,13 @@
         "mac": "cmd+alt+backspace",
         "win": "ctrl+alt+backspace",
         "linux": "ctrl+alt+backspace"
+      },
+      {
+        "command": "opencodeChat.voiceToggle",
+        "key": "cmd+alt+v",
+        "mac": "cmd+alt+v",
+        "win": "ctrl+alt+v",
+        "linux": "ctrl+alt+v"
       }
     ],
     "configuration": {
@@ -165,6 +177,21 @@
           "type": "boolean",
           "default": true,
           "description": "Show a notification when a chat finishes while the OpenCode view is hidden."
+        },
+        "opencodeChat.voice.streamerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the whisper.cpp whisper-stream helper used for voice input. Empty uses ~/.local/bin/whisper-stream."
+        },
+        "opencodeChat.voice.modelPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to the whisper model for voice input. Empty uses ~/.cache/opencode/whisper/ggml-base.en.bin."
+        },
+        "opencodeChat.voice.language": {
+          "type": "string",
+          "default": "en",
+          "description": "Spoken language for voice input."
         }
       }
     }

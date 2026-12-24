@@ -27,6 +27,7 @@ import {
   type WebviewToHostMessage,
 } from "./protocol";
 import { connectService } from "./service";
+import { Voice } from "./voice";
 
 type AnyRecord = Record<string, any>;
 type StateListener = (state: ChatState) => void;
@@ -112,6 +113,21 @@ export class ChatController implements vscode.Disposable {
   private disposed = false;
 
   private webviewReady = false;
+  private readonly voice = new Voice(
+    () => {
+      const config = vscode.workspace.getConfiguration("opencodeChat.voice");
+      return {
+        streamerPath: config.get<string>("streamerPath") || undefined,
+        modelPath: config.get<string>("modelPath") || undefined,
+        language: config.get<string>("language") || undefined,
+        log: (line) => this.output.appendLine(line),
+      };
+    },
+    (update) => {
+      if (this.webviewReady) this.post({ type: "voice", ...update });
+      if (update.error) void vscode.window.showWarningMessage(update.error);
+    },
+  );
   private readyWaiters: Array<() => void> = [];
 
   private streamAbort?: AbortController;
@@ -192,6 +208,7 @@ export class ChatController implements vscode.Disposable {
     switch (message.type) {
       case "ready":
         this.webviewReady = true;
+        this.voice.prewarm();
         for (const waiter of this.readyWaiters.slice()) waiter();
         this.onWebviewReady();
         return;
@@ -264,6 +281,9 @@ export class ChatController implements vscode.Disposable {
         return;
       case "reconnect":
         void this.reconnect();
+        return;
+      case "voiceToggle":
+        this.voice.toggle();
         return;
       default:
         return;
@@ -1441,9 +1461,14 @@ export class ChatController implements vscode.Disposable {
     this.output.show(true);
   }
 
+  toggleVoice(): void {
+    this.voice.toggle();
+  }
+
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.voice.dispose();
     this.generation++;
     this.stopEvents();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);

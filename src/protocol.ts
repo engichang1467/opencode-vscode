@@ -142,7 +142,8 @@ export type ChatState = {
 export type HostToWebviewMessage =
   | { type: "state"; state: ChatState }
   | { type: "insertText"; text: string }
-  | { type: "notify"; level: "info" | "error"; message: string };
+  | { type: "notify"; level: "info" | "error"; message: string }
+  | { type: "voice"; phase: "idle" | "starting" | "recording" | "stopping"; text: string; elapsed: number; error?: string };
 
 export type WebviewToHostMessage =
   | { type: "ready" }
@@ -163,7 +164,8 @@ export type WebviewToHostMessage =
   | { type: "openFile"; path: string; line?: number }
   | { type: "openDiff"; messageID?: string }
   | { type: "openLink"; url: string }
-  | { type: "reconnect" };
+  | { type: "reconnect" }
+  | { type: "voiceToggle" };
 
 export function initialState(directory: string | undefined): ChatState {
   return {

@@ -10,6 +10,7 @@ Native VS Code chat client for the [OpenCode](https://opencode.ai) CLI, built on
 - Interactive permission requests (allow once, always allow, reject) and structured form prompts.
 - Attachments via file picker or editor context menu commands (explain, refactor, generate tests).
 - File change viewer using VS Code's native diff editor.
+- Local voice input: the **Mic** button (or `Cmd+Alt+V`) streams speech into the composer through a local whisper.cpp `whisper-stream` helper, the same one the OpenCode desktop voice plugin uses. Nothing leaves the machine.
 
 ## Requirements
 
@@ -26,6 +27,9 @@ Unknown events from newer CLI releases are ignored, so minor CLI upgrades keep w
 
 - `opencodeChat.binaryPath`: absolute path to the `opencode` executable (optional).
 - `opencodeChat.notifyOnComplete`: show a notification when a chat finishes while the view is hidden (default `true`).
+- `opencodeChat.voice.streamerPath`: `whisper-stream` helper for voice input (default `~/.local/bin/whisper-stream`).
+- `opencodeChat.voice.modelPath`: whisper model for voice input (default `~/.cache/opencode/whisper/ggml-base.en.bin`).
+- `opencodeChat.voice.language`: spoken language (default `en`).
 
 ## Commands
 
@@ -41,6 +45,7 @@ Unknown events from newer CLI releases are ignored, so minor CLI upgrades keep w
 - `OpenCode: Open File Changes`
 - `OpenCode: Reconnect`
 - `OpenCode: Show Logs`
+- `OpenCode: Start/Stop Voice Input`
 
 ## Development
 

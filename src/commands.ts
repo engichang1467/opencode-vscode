@@ -94,6 +94,10 @@ export function registerCommands(context: vscode.ExtensionContext, controller: C
     controller.handleMessage({ type: "stop" });
   });
 
+  register("opencodeChat.voiceToggle", async () => {
+    controller.toggleVoice();
+  });
+
   register("opencodeChat.showLogs", async () => {
     await controller.showLogs();
   });
