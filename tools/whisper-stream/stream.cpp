@@ -11,6 +11,12 @@
 #include "common-whisper.h"
 #include "whisper.h"
 
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+#include <cstring>
+#include <cstdlib>
+#include <cerrno>
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -314,7 +320,22 @@ int main(int argc, char ** argv) {
 
         // open the mic only when a recording actually begins: a prewarmed helper
         // must not occupy the capture device (privacy indicator) while idle
-        if (!audioOpen) {
+        // A private SSH reverse forward supplies 16 kHz mono float32 PCM.
+        int mic = -1;
+        if (const char * path = std::getenv("OPENCODE_MIC_SOCKET")) {
+            sockaddr_un addr{};
+            addr.sun_family = AF_UNIX;
+            mic = socket(AF_UNIX, SOCK_STREAM, 0);
+            if (mic < 0 || std::strlen(path) >= sizeof(addr.sun_path)) {
+                fprintf(stderr, "Cannot create microphone socket or path too long.\n");
+                return 1;
+            }
+            std::strcpy(addr.sun_path, path);
+            if (connect(mic, (sockaddr *)&addr, sizeof(addr)) < 0) {
+                fprintf(stderr, "Cannot connect to Mac microphone. Run mac-mic.py on your Mac.\n");
+                return 1;
+            }
+        } else if (!audioOpen) {
             if (!audio.init(params.capture_id, WHISPER_SAMPLE_RATE)) {
                 fprintf(stderr, "%s: audio.init() failed!\n", __func__);
                 whisper_free(ctx);
@@ -334,19 +355,38 @@ int main(int argc, char ** argv) {
             }
             audioOpen = true;
         }
-        audio.resume();
+        if (audioOpen) audio.resume();
 
         // fresh session: discard stale buffered audio
-        audio.clear();
+        if (audioOpen) audio.clear();
         window.clear();
         pending.clear();
 
         printf("[Start speaking]\n");
         fflush(stdout);
 
-        while (!g_stop_requested.load() && !g_eof.load() && sdl_poll_events()) {
-            audio.get(0, chunk);
-            audio.clear();
+        char bytes[16384 + sizeof(float)];
+        size_t remainder = 0;
+        while (!g_stop_requested.load() && !g_eof.load() && (mic >= 0 || sdl_poll_events())) {
+            if (mic >= 0) {
+                const auto n = recv(mic, bytes + remainder, 16384, MSG_DONTWAIT);
+                if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                    continue;
+                }
+                if (n <= 0) {
+                    fprintf(stderr, "Mac microphone disconnected. Check permission and restart mac-mic.py if needed.\n");
+                    return 1;
+                }
+                const size_t total = remainder + n;
+                chunk.resize(total / sizeof(float));
+                remainder = total % sizeof(float);
+                if (!chunk.empty()) std::memcpy(chunk.data(), bytes, total - remainder);
+                std::memmove(bytes, bytes + total - remainder, remainder);
+            } else {
+                audio.get(0, chunk);
+                audio.clear();
+            }
             if (!chunk.empty()) {
                 pending.insert(pending.end(), chunk.begin(), chunk.end());
                 if ((int) pending.size() > n_max_pending) {
@@ -358,21 +398,26 @@ int main(int argc, char ** argv) {
         }
 
         // drained on stop: capture the tail and flush the backlog so no words are lost
-        audio.get(0, chunk);
-        audio.clear();
+        if (mic >= 0) {
+            close(mic);
+            chunk.clear();
+        } else {
+            audio.get(0, chunk);
+            audio.clear();
+        }
         if (!chunk.empty()) {
             pending.insert(pending.end(), chunk.begin(), chunk.end());
         }
         consume(true);
         printf("[Done]\n");
         fflush(stdout);
-        audio.pause();  // release the capture device between recordings
+        if (audioOpen) audio.pause();  // release the capture device between recordings
 
         g_stop_requested.store(false);
         if (!params.prewarm) break;
     }
 
-    audio.pause();
+    if (audioOpen) audio.pause();
     whisper_free(ctx);
 
     return 0;

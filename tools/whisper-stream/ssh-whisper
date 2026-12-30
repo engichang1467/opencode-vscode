@@ -1,0 +1,3 @@
+#!/bin/sh
+export OPENCODE_MIC_SOCKET="$HOME/.cache/opencode/whisper/forward/mic.sock"
+exec "$HOME/.local/bin/whisper-stream" "$@"
